@@ -6,6 +6,7 @@
 
 import json
 import os
+import shlex
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ import h5py
 import numpy as np
 
 from ..core.datas import Group, Interaction
-from ..io import EXPORTER_CLASSES, load_interactions
+from ..io import EXPORTER_CLASSES, RunRecord, load_interactions, load_run_meta
 from ..io.interaction_exporter import InteractionExporter
 
 MAX_SERIES_POINTS = 2000  # 下钻曲线降采样上限
@@ -38,6 +39,9 @@ METRIC_UNITS = {
     "acc_angle": "°", "don_angle": "°",
     "angle_dh_ow": "°", "angle_ow_hw_a": "°", "angle_h_ow_a": "°",
 }
+RUN_SIZE_DIGITS = 1             # run/inputs 文件大小（KB）保留小数位
+RUN_MTIME_TIMESPEC = "seconds"  # run/inputs mtime 的 ISO 时间精度
+RUN_RECORDED_MIN = 0            # size/mtime 低于该值表示 h5 未记录
 WATER_GROUP_TYPE = "water"   # 水桥中的桥接水基团类型
 METAL_GROUP_TYPE = "metal"   # 金属离子基团类型
 METAL_COORDINATION_TYPE = "metal_coordination"  # 金属配位相互作用类型
@@ -614,8 +618,52 @@ def _frame_pairs(interaction: Interaction, ordered: List[int], frame: int,
             for i in ordered]
 
 
+def run_meta(h5_path: str) -> Optional[Dict]:
+    """h5 顶层 run/ 溯源参数；无路径、无 run/ 组或读取失败时返回 None。"""
+    if not h5_path:
+        return None
+    try:
+        record = load_run_meta(h5_path)
+        return _run_payload(record) if record else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError,
+            OverflowError):
+        return None
+
+
+def _run_payload(record: RunRecord) -> Dict:
+    """RunRecord → 页面展示用 run/ 字段。"""
+    meta = record.meta
+    return {"topology": meta.topology, "trajectory": meta.trajectory,
+            "output": meta.output, "ff": meta.ff, "strategy": meta.strategy,
+            "interactions": list(meta.interactions),
+            "select": list(meta.select), "pairing": meta.pairing,
+            "mark_redundant": bool(meta.mark_redundant),
+            "argv": list(meta.argv), "cwd": meta.cwd,
+            "created_at": meta.created_at, "dii_version": meta.dii_version,
+            "command": shlex.join(meta.argv), "inputs": _run_inputs(record)}
+
+
+def _run_inputs(record: RunRecord) -> Dict[str, Dict]:
+    """run/inputs 记录的拓扑/轨迹文件指纹（未记录字段为 None）。"""
+    return {"topology": _input_meta(record.topology_size,
+                                    record.topology_mtime),
+            "trajectory": _input_meta(record.trajectory_size,
+                                      record.trajectory_mtime)}
+
+
+def _input_meta(size: int, mtime: float) -> Dict[str, Any]:
+    """单个输入文件的 size_kb 与 mtime（负数哨兵视为未记录）。"""
+    return {
+        "size_kb": (round(size / BYTES_PER_KB, RUN_SIZE_DIGITS)
+                    if size >= RUN_RECORDED_MIN else None),
+        "mtime": (datetime.fromtimestamp(mtime).isoformat(
+            timespec=RUN_MTIME_TIMESPEC)
+            if mtime >= RUN_RECORDED_MIN else None),
+    }
+
+
 def interaction_meta(interaction: Interaction, h5_path: str = "") -> Dict:
-    """单个 h5 的元数据：类型、形状、时间范围、指标、flags 与占有率分布。"""
+    """单个 h5 的元数据：类型、形状、时间范围、指标、flags、占有率分布与 run/ 溯源。"""
     times = np.asarray(interaction.times, dtype=float)
     summary = _summary(_occupancy(interaction), HIST_BINS, OCCUPANCY_RANGE)
     if interaction.n_frames == 0:
@@ -627,7 +675,8 @@ def interaction_meta(interaction: Interaction, h5_path: str = "") -> Dict:
             "metrics": list(interaction.metrics),
             "flags": sorted(interaction.flags),
             "occupancy": summary,
-            "file": _file_info(h5_path)}
+            "file": _file_info(h5_path),
+            "run": run_meta(h5_path)}
 
 
 def _file_info(path: str) -> Dict:

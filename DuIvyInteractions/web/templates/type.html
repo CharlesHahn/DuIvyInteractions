@@ -37,6 +37,38 @@
     <div><span class="k">interactions in file</span><span class="v" title="{{ meta.file.n_interactions }}">{{ meta.file.n_interactions }}</span></div>
     {% endif %}
   </div>
+  {% set run_info = meta.run %}
+  <div class="run-provenance">
+    <h3>run provenance</h3>
+    {% if run_info %}
+    <div class="meta-grid">
+      <div><span class="k">created at</span><span class="v mono" title="{{ run_info.created_at }}">{{ run_info.created_at or "—" }}</span></div>
+      <div><span class="k">dii version</span><span class="v mono" title="{{ run_info.dii_version }}">{{ run_info.dii_version or "—" }}</span></div>
+      <div><span class="k">force field</span><span class="v mono" title="{{ run_info.ff }}">{{ run_info.ff or "—" }}</span></div>
+      <div><span class="k">strategy</span><span class="v mono" title="{{ run_info.strategy }}">{{ run_info.strategy or "—" }}</span></div>
+      <div><span class="k">pairing</span><span class="v mono" title="{{ run_info.pairing }}">{{ run_info.pairing or "—" }}</span></div>
+      <div><span class="k">mark redundant</span><span class="v" title="{{ 'true' if run_info.mark_redundant else 'false' }}">{{ "yes" if run_info.mark_redundant else "no" }}</span></div>
+      <div><span class="k">run interactions</span><span class="v mono" title="{{ run_info.interactions | join(', ') }}">{{ run_info.interactions | join(", ") or "—" }}</span></div>
+      <div><span class="k">select expressions</span><span class="v mono" title="{{ run_info.select | join(' · ') }}">{{ run_info.select | join(" · ") or "—" }}</span></div>
+      <div><span class="k">topology</span><span class="v mono" title="{{ run_info.topology }}">{{ run_info.topology or "—" }}</span></div>
+      <div><span class="k">trajectory</span><span class="v mono" title="{{ run_info.trajectory }}">{{ run_info.trajectory or "—" }}</span></div>
+      <div><span class="k">output</span><span class="v mono" title="{{ run_info.output }}">{{ run_info.output or "—" }}</span></div>
+      <div><span class="k">cwd</span><span class="v mono" title="{{ run_info.cwd }}">{{ run_info.cwd or "—" }}</span></div>
+      {% set topology_input = run_info.inputs.topology %}
+      {% set trajectory_input = run_info.inputs.trajectory %}
+      {% set topology_recorded = "not recorded" if topology_input.size_kb is none and topology_input.mtime is none else ((topology_input.size_kb ~ " KB") if topology_input.size_kb is not none else "—") ~ " · " ~ (topology_input.mtime if topology_input.mtime is not none else "—") %}
+      {% set trajectory_recorded = "not recorded" if trajectory_input.size_kb is none and trajectory_input.mtime is none else ((trajectory_input.size_kb ~ " KB") if trajectory_input.size_kb is not none else "—") ~ " · " ~ (trajectory_input.mtime if trajectory_input.mtime is not none else "—") %}
+      <div><span class="k">topology recorded</span><span class="v mono" title="{{ topology_recorded }}">{{ topology_recorded }}</span></div>
+      <div><span class="k">trajectory recorded</span><span class="v mono" title="{{ trajectory_recorded }}">{{ trajectory_recorded }}</span></div>
+    </div>
+    <details>
+      <summary>equivalent command</summary>
+      <pre class="mono run-command">{{ run_info.command or "—" }}</pre>
+    </details>
+    {% else %}
+    <p class="muted run-meta-missing">run metadata not recorded (legacy h5)</p>
+    {% endif %}
+  </div>
 </div>
 
 <div class="panel matrix-panel">
