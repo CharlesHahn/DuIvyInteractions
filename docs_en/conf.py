@@ -3,8 +3,8 @@
 project = "DuIvyInteractions"
 copyright = "2026, DuIvy Team"
 author = "DuIvy Team"
-version = "0.0.4"
-release = "0.0.4"
+version = "0.2.0"
+release = "0.2.0"
 
 # -- Extensions ---------------------------------------------------------------
 

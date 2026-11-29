@@ -1,14 +1,14 @@
 # dii 命令参考
 
-`dii` 是 DuIvyInteractions 的命令行入口（`pyproject.toml` 的 `[project.scripts]` 注册，指向 `DuIvyInteractions.DII:main`），提供两个子命令：`run`（检测）与 `export`（导出）。
+`dii` 是 DuIvyInteractions 的命令行入口（`pyproject.toml` 的 `[project.scripts]` 注册，指向 `DuIvyInteractions.DII:main`），提供三个子命令：`run`（检测）、`web`（本地 Web 界面）与 `export`（导出）。
 
 ## 全局用法
 
 ```bash
-dii [-h] {run,export} ...
+dii [-h] {run,web,export} ...
 ```
 
-`dii --help` 输出即上示用法；`dii run --help` 与 `dii export --help` 可查看各子命令的完整参数。
+`dii --help` 输出即上示用法；`dii run --help`、`dii web --help` 与 `dii export --help` 可查看各子命令的完整参数。
 
 ## 子命令：run —— 运行相互作用检测
 
@@ -277,14 +277,46 @@ Top 5 occupancies:
 
 文件名不以 Interaction 在 h5 中的序号命名，而以类型名命名——`dii run` 输出的原始 h5 文件名（`<类型>.h5`）与导出文件名（`<类型>_xxx`）一一对应。
 
+## 子命令：web —— 启动本地 Web 界面
+
+在本机启动浏览器界面，浏览 h5 结果并可从 Web 发起 `dii run`：
+
+```bash
+dii web [--host HOST] [--port PORT] [--root DIR] [--token TOKEN]
+```
+
+### 参数
+
+| 参数 | 必填 | 默认 | 说明 |
+|:-----|:----|:----|:-----|
+| `--host` | 否 | `127.0.0.1` | 监听地址。默认仅本机可访问；`0.0.0.0` 或具体网卡地址允许局域网访问 |
+| `--port` | 否 | `8888` | 起始端口。被占用时自动 +1 顺延，从起始端口起最多尝试 10 个（默认即 `8888`–`8897`）；全部不可用时报错 |
+| `--root` | 否 | 见下文 | 把文件浏览、数据源、3D 结构路径与 Web 计算的输入/输出限制在 DIR 内 |
+| `--token` | 否 | 空 | 访问 token。非回环绑定时未提供则自动生成；回环绑定也可显式设置 |
+
+### 行为
+
+- **默认只监听 `127.0.0.1`**：默认本地使用无需 token；启动后打印实际 URL，并自动用默认浏览器打开。端口被占用时实际端口可能不是 8888，以终端打印为准。
+- **`--root` 默认值**：回环绑定默认不限制浏览；非回环绑定默认限制在启动 Web 服务时的当前工作目录。建议远程/局域网使用时显式传入 `--root`。
+- **非回环绑定自动生成 token**：终端打印 `?token=...` 形式的访问地址；首次访问通过 query 校验后写入 HttpOnly cookie，后续请求不必重复携带。也可用 `--token` 指定固定 token。
+- **提供的能力**：载入单个 h5 或目录、多数据源、总览/类型页/单对页、pairs × frames 矩阵、帧检查器、聚合表与 CSV、残基热点、Mol\* 3D 视图，以及 `/run` 表单发起后台计算。页面与接口细节见[Web 界面使用指南](web.md)。
+- **不提供文件上传**：topology/trajectory/h5 均由服务端按路径读取，路径受 `--root` 约束；目录浏览会跳过隐藏目录并拒绝越界符号链接。
+- **Host 校验与安全头**：服务端校验 Host 头（降低 DNS rebinding 风险），并设置常见安全响应头。
+- **Windows 保留端口**：若绑定时报 `WinError 10013`，说明该端口被系统保留/排除，换一个端口即可，例如 `dii web --port 9000`。
+- 按 `Ctrl+C` 停止服务。已载入的数据源与任务历史保存在进程内，重启后清空。
+
+> `dii web` 只负责启动服务，不接受 `dii run` 的参数；需要固定参数的计算仍可用命令行或 Web 表单。Web 可选依赖通过 `pip install "duivyinteractions[viz]"` 安装。
+
 ## 退出码
 
 - `0`：成功
 - 非零：参数错误、文件不存在/损坏、未知类型、空结果等，均通过 `SystemExit` 抛出（如 `unknown interaction type: 'xxx'. Available: ...`、`'all' cannot be mixed with other types`、`cannot read h5 file: ...`）。
 - `--select` / `--pairing` 相关错误同样非零退出：输出带 `error:` 前缀的友好提示（如 `error: select 语法错误: ...`、`error: select #1 未选中任何原子`、`error: --pairing between 需要至少 2 个 --select`、`error: 参与池内无可用基团（非水基团 0 个）...`），不暴露 traceback。
 - `--mark-redundant` 相关错误同样非零退出：未请求 `hydrophobic`（`error: --mark-redundant requires hydrophobic`）、`per_tuple`（`error: --mark-redundant does not support per_tuple`）、或 hydro/pi 检测失败/写回失败（`error: mark-redundant skipped: ...`）。成功标记（包括 0 重叠）退出 0。
+- `dii web` 正常通过 `Ctrl+C` 停止；启动失败（如 10 个连续端口均不可用、绑定地址失败）以非零状态退出。
 
 ## 下一步
 
 - 每种输出文件的具体格式与解读，见[结果解读](result)。
+- Web 界面的载入、矩阵、3D、热点与 Web 计算，见[Web 界面使用指南](web.md)。
 - 真实数据上的完整运行示例，见[快速上手](quickstart)。

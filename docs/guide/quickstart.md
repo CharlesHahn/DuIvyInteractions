@@ -119,7 +119,31 @@ salt_bridge_summary.csv      # 每对的汇总统计（pair_label, occupancy, av
 
 > 若导出 π-堆积（`pi_stacking.h5`），会额外生成 `<类型>_type.xpm`（堆积类型图：无 / T 型 / 平行）；若 h5 数据为空（0 对或 0 帧），打印 `[skip] <类型>: nothing to export` 并跳过导出。
 
-## 4. 常用参数
+## 4. 在 Web 中查看结果（可选）
+
+如果已安装 Web 可选依赖，可以直接用 Web 界面浏览上一步生成的 h5，无需重新运行检测，也无需先执行 `dii export`：
+
+```bash
+pip install "duivyinteractions[viz]"
+dii web
+```
+
+浏览器会自动打开终端打印的实际地址（默认 `http://127.0.0.1:8888`；端口被占用时自动顺延）。点击左侧 `+ load`，输入 `out_amber/`（或其中单个 `.h5`），即可在总览页看到各类型卡片；点击卡片进入 pairs × frames 矩阵、帧检查器、聚合表与热点页。
+
+若要查看单对 3D 结构，需要提供生成 h5 时使用的 tpr/xtc：
+
+- 若 h5 带 `run/` 记录，3D 区会自动尝试按记录路径载入；文件大小变化或缺失时会提示并预填路径；
+- 否则在 `structure source` 中手动填写 topology 与 trajectory。
+
+也可在启动时限制文件访问范围（例如只允许仓库目录）：
+
+```bash
+dii web --root .
+```
+
+矩阵、3D、热点与 Web 发起计算的完整说明见[Web 界面使用指南](web.md)。
+
+## 5. 常用参数
 
 只检测部分类型（逗号分隔；`all` 不得与其他类型混用，混用会报错退出）：
 
@@ -134,7 +158,7 @@ dii run -t md.tpr -f md.xtc -o out/ --ff amber \
 dii run -t md.tpr -f md.xtc -o out/ --ff amber --strategy two_pass
 ```
 
-## 5. 限定分析范围（--select / --pairing）
+## 6. 限定分析范围（--select / --pairing）
 
 `dii run` 默认把**全部已识别基团**都纳入检测。若只想分析特定界面或特定分子的相互作用（蛋白-蛋白界面、蛋白-配体界面、分子内分析等），用 `--select` 限定**参与池**，用 `--pairing between` 限定配对范围：
 
@@ -174,7 +198,7 @@ dii run -t Tests/test_MD_case_amber/md.tpr -f Tests/test_MD_case_amber/md1ns.xtc
 
 > 语义要点：桥接水基团恒属隐式"水侧"，无需选择、始终可用；显式选水（如 `--select "segid seg_0_RBD_pro" --select "resname SOL"`）时，被归属到具体 select 的水残基 H_donor/H_acceptor 豁免水排除，可参与氢键等检测（蛋白 × 水氢键）；选择配置错误（语法错误、空 select、select 间重叠、`between` 数量不足、空池）一律以 `error: ...` 友好报错退出。完整语义、语法速查与错误表见[命令参考](command)。
 
-## 6. 性能参考
+## 7. 性能参考
 
 以下为 Amber 测试体系（KRAS-RBD，116,383 原子，101 帧）上水桥检测的参考耗时（数字来自项目设计文档与 `Tests/unittests/`，环境为仓库开发环境；实际耗时随体系规模与机器而异）：
 
@@ -186,9 +210,10 @@ dii run -t Tests/test_MD_case_amber/md.tpr -f Tests/test_MD_case_amber/md1ns.xtc
 
 水桥候选三元组可达 24.9 万个，`per_tuple` 逐对遍历轨迹是其慢的根因。**大体系/长轨迹/候选组合多时请使用默认 `two_pass`**。
 
-## 7. 已知限制与后续阅读
+## 8. 已知限制与后续阅读
 
 - 完整已知限制清单（水桥 per_tuple 旧判据、疏水-芳香默认未去重但可用 `--mark-redundant` 标记、PerFrame 长轨迹内存占用等）见{doc}`/reference/limitations`。
 - 8 类相互作用的检测判据与结果解读，见[结果解读](result)。
 - `dii` 全部命令与参数，见[命令参考](command)。
+- Web 界面的启动、载入、矩阵/3D/热点与 Web 计算，见[Web 界面使用指南](web.md)。
 - 为什么直接读 tpr 原子类型（核心原理），见{doc}`/reference/concepts`。

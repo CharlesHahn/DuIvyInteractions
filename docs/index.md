@@ -17,6 +17,8 @@
 
 **用户自定义基团选择与过滤**：`dii run --select/--pairing` 基于 MDAnalysis 选择语法把分析范围限定到用户指定的基团集合（参与池）与配对规则——`--select` 定义若干独立原子集合，基团须完整属于某一个 select 才保留；`--pairing between` 仅保留跨 select 的候选对（适用于蛋白-蛋白/蛋白-配体界面）；水作为隐式"水侧"恒定可用；语法错误、空选择、select 间重叠等歧义状态一律友好报错。详见[命令参考](guide/command)。
 
+**Web 交互界面（0.2.0）**：`dii web` 在本地浏览器中直接浏览 h5 结果——多数据源并存、类型总览、pairs × frames 矩阵、帧检查器、聚合表/CSV、残基热点，以及基于 Mol\* 的单对 3D 视图（残基级棍棒 + 基团中心连线，支持 P/T 分色）。也可从 `/run` 表单在后台发起 `dii run`，实时查看日志并取消任务。默认只监听 `127.0.0.1`，不提供文件上传。详见[Web 界面使用指南](guide/web.md)。
+
 **真实测试案例（3 力场）**：Amber KRAS–RBD D927（含 GNP/Mg 金属中心）、GROMOS 53A6（130 残基蛋白 + 6 配体 ZIN1–6）、CHARMM36 SMO–BST（Smoothened–β-谷甾醇，Mendeley v94vzbwzf3，含删水复合物与全原子 63055 SOL 水两套 tpr，64 项测试）三套真实 MD 数据均有集成测试覆盖（`Tests/test_MD_case_*` 与 `Tests/unittests/`），8 类相互作用的检测均在真实数据上验证（SMO-BST 体系无卤素/金属中心，此两类以零结果断言覆盖）。
 
 ## 快速开始
@@ -24,6 +26,9 @@
 ```bash
 dii run -t md.tpr -f md.xtc -o out/ --ff amber      # 检测 → h5（--ff 可选 amber/gromos/charmm/opls）
 dii export -i out/hydrogen_bond.h5 -o out_export/  # 导出 xvg/xpm/csv + 概览
+
+pip install "duivyinteractions[viz]"                # Web 可选依赖
+dii web                                             # 本地浏览 h5；也可在 /run 发起计算
 ```
 
 ```{toctree}

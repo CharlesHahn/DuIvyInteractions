@@ -142,7 +142,31 @@ salt_bridge_summary.csv      # per-pair summary (pair_label, occupancy, avg/std)
 
 > When exporting π-stacking (`pi_stacking.h5`), an additional `<type>_type.xpm` file (stacking-type map: none / T-shaped / parallel) is produced; if the h5 data is empty (0 pairs or 0 frames), `[skip] <type>: nothing to export` is printed and the export is skipped.
 
-## 4. Common Arguments
+## 4. Inspect Results in the Web UI (Optional)
+
+If the Web optional dependencies are installed, the h5 files from the previous step can be browsed directly — no rerun and no `dii export` required:
+
+```bash
+pip install "duivyinteractions[viz]"
+dii web
+```
+
+The browser opens the actual URL printed in the terminal (default `http://127.0.0.1:8888`; the port advances if it is occupied). Click `+ load`, enter `out_amber/` (or a single `.h5` inside it), and the overview page shows one type card per interaction; click a card for the pairs × frames matrix, frame inspector, aggregate table, and hotspots.
+
+To view a pair in 3D, provide the tpr/xtc used to produce the h5:
+
+- if the h5 has a `run/` record, the 3D area automatically tries the recorded paths; a missing file or a size change is reported and the paths are prefilled;
+- otherwise enter topology and trajectory manually under `structure source`.
+
+You can also restrict file access at startup (for example, to the repository directory):
+
+```bash
+dii web --root .
+```
+
+See the [Web Interface Guide](web.md) for the matrix, 3D view, hotspots, and Web-launched calculations.
+
+## 5. Common Arguments
 
 Detect only a subset of interaction types (comma-separated; `all` cannot be mixed with other types — mixing aborts with an error):
 
@@ -157,7 +181,7 @@ Switch the detection strategy (default: `two_pass`, recommended for large system
 dii run -t md.tpr -f md.xtc -o out/ --ff amber --strategy two_pass
 ```
 
-## 5. Performance Reference
+## 6. Performance Reference
 
 Reference timings for water-bridge detection on the Amber test system (KRAS-RBD, 116,383 atoms, 101 frames; numbers from the project design documents and `Tests/unittests/`, measured in the development environment; actual timings depend on the system size and machine):
 
@@ -169,9 +193,10 @@ Reference timings for water-bridge detection on the Amber test system (KRAS-RBD,
 
 Water-bridge candidate triples can reach 249,000; `per_tuple` iterating the trajectory triple by triple is the root cause of its slowness. **For large systems / long trajectories / large candidate sets, use the default `two_pass`**.
 
-## 6. Known Limitations and Further Reading
+## 7. Known Limitations and Further Reading
 
 - The full list of known limitations (legacy water-bridge criteria in per_tuple, hydrophobic-aromatic overlap not removed by default but markable via `--mark-redundant`, PerFrame memory usage on long trajectories, etc.) is in {doc}`/reference/limitations`.
 - Detection criteria and result interpretation for the 8 interaction types, see [Interpreting Results](result).
 - All `dii` commands and arguments, see [Command Reference](command).
+- Starting the Web UI, loading data, the matrix/3D/hotspots, and Web-launched calculations, see the [Web Interface Guide](web.md).
 - Core principles (why tpr atom types are read directly), see {doc}`/reference/concepts`.

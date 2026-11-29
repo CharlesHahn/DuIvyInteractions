@@ -1,14 +1,14 @@
 # dii Command Reference
 
-`dii` is the command-line entry point of DuIvyInteractions (registered in `[project.scripts]` in `pyproject.toml`, pointing to `DuIvyInteractions.DII:main`), providing two subcommands: `run` (detection) and `export` (export).
+`dii` is the command-line entry point of DuIvyInteractions (registered in `[project.scripts]` in `pyproject.toml`, pointing to `DuIvyInteractions.DII:main`), providing three subcommands: `run` (detection), `web` (local Web UI), and `export` (export).
 
 ## Global Usage
 
 ```bash
-dii [-h] {run,export} ...
+dii [-h] {run,web,export} ...
 ```
 
-`dii --help` prints the usage above; `dii run --help` and `dii export --help` show the full arguments of each subcommand.
+`dii --help` prints the usage above; `dii run --help`, `dii web --help`, and `dii export --help` show the full arguments of each subcommand.
 
 ## Subcommand: run — Run Interaction Detection
 
@@ -273,14 +273,46 @@ Numeric metrics per type (they determine the `<type>_<metric>.xvg` filenames; da
 
 Filenames are based on the interaction type rather than the Interaction index in the h5 — the raw h5 filenames produced by `dii run` (`<type>.h5`) correspond one-to-one to the export filenames (`<type>_*`).
 
+## Subcommand: web — Start the Local Web UI
+
+Starts a browser interface on this machine for browsing h5 results and launching `dii run` from the Web:
+
+```bash
+dii web [--host HOST] [--port PORT] [--root DIR] [--token TOKEN]
+```
+
+### Arguments
+
+| Argument | Required | Default | Description |
+|:-----|:----|:----|:-----|
+| `--host` | No | `127.0.0.1` | Listen address. The default allows local access only; `0.0.0.0` or a specific interface address enables LAN access |
+| `--port` | No | `8888` | Starting port. When occupied, the server advances by +1 for at most 10 ports starting from it (i.e. `8888`–`8897` by default); exits with an error if none is free |
+| `--root` | No | see below | Restricts file browsing, data sources, 3D structure paths, and Web calculation inputs/outputs to DIR |
+| `--token` | No | empty | Access token. Auto-generated for non-loopback bindings when omitted; it may also be set explicitly for loopback bindings |
+
+### Behavior
+
+- **Listens on `127.0.0.1` by default**: local use needs no token by default; the server prints the actual URL and opens the default browser. When the port is occupied the actual port may not be 8888 — use the URL printed in the terminal.
+- **`--root` default**: unrestricted browsing for loopback bindings; the current working directory at startup for non-loopback bindings. Passing `--root` explicitly is recommended for remote/LAN use.
+- **Non-loopback bindings auto-generate a token**: the terminal prints a `?token=...` URL; after the first query-based verification the token is stored in an HttpOnly cookie, so later requests need not repeat it. A fixed token can be supplied with `--token`.
+- **What it provides**: loading a single h5 or a directory, multiple data sources, overview/type/pair pages, the pairs × frames matrix, frame inspector, aggregate table and CSV, residue hotspots, the Mol\* 3D view, and the `/run` form for background calculations. See the [Web Interface Guide](web.md) for page and endpoint details.
+- **No file uploads**: topology/trajectory/h5 files are read by the server from paths confined by `--root`; directory browsing skips hidden directories and rejects escaping symlinks.
+- **Host validation and security headers**: the server validates the Host header (reducing DNS-rebinding risk) and sets common security response headers.
+- **Windows reserved ports**: if binding fails with `WinError 10013`, the port is system-reserved/excluded; use another port, e.g. `dii web --port 9000`.
+- Press `Ctrl+C` to stop. Loaded data sources and job history live in the process and are lost on restart.
+
+> `dii web` only starts the server and accepts no `dii run` arguments; use the command line or the Web form for calculations with fixed parameters. Install the Web optional dependencies with `pip install "duivyinteractions[viz]"`.
+
 ## Exit Codes
 
 - `0`: success
 - Non-zero: argument errors, missing/corrupted files, unknown types, empty results, etc., all raised via `SystemExit` (e.g. `unknown interaction type: 'xxx'. Available: ...`, `'all' cannot be mixed with other types`, `cannot read h5 file: ...`).
 - `--select` / `--pairing` errors also exit non-zero: a friendly message prefixed with `error:` is printed without a traceback (e.g. `error: select 语法错误: ...`, `error: select #1 未选中任何原子`, `error: --pairing between 需要至少 2 个 --select`, `error: 参与池内无可用基团（非水基团 0 个）...`).
 - `--mark-redundant` errors also exit non-zero: `hydrophobic` not requested (`error: --mark-redundant requires hydrophobic`), `per_tuple` (`error: --mark-redundant does not support per_tuple`), or hydro/pi detection/write failure (`error: mark-redundant skipped: ...`). Successful marking (including zero overlaps) exits 0.
+- `dii web` stops normally with `Ctrl+C`; startup failures (e.g. none of 10 consecutive ports is free, or the bind address fails) exit non-zero.
 
 ## Next Steps
 
 - Format and meaning of each output file, see [Interpreting Results](result).
+- Loading data, the matrix, 3D view, hotspots, and Web-launched calculations, see the [Web Interface Guide](web.md).
 - A complete runnable example on real data, see [Quick Start](quickstart).

@@ -17,6 +17,8 @@ An intermolecular interaction determination tool based on MD topology force fiel
 
 **User-defined group selection & filtering**: `dii run` accepts repeatable `--select` (MDAnalysis selection expressions — each value is an independent atom set, never merged; a group is retained only if one select fully covers all its atoms) and `--pairing` (`any`, default — all pool candidates without a pairing constraint; `between` — keep only cross-select candidate pairs, requiring at least 2 selects). Water groups always belong to the constant implicit "water side".
 
+**Web UI (0.2.0)**: `dii web` browses h5 results directly in a local browser — multiple data sources, type overview, pairs × frames matrix, frame inspector, aggregate table/CSV, residue hotspots, and a Mol\*-based 3D view for one pair (residue-level sticks + group-center lines, with P/T coloring). The `/run` form can launch a background `dii run`, follow its live log, and cancel the job. It listens on `127.0.0.1` by default and provides no file upload. See the [Web Interface Guide](guide/web.md).
+
 **Real-data test cases (3 force fields)**: Amber KRAS–RBD D927 (with GNP/Mg metal centre), GROMOS 53A6 (130-residue protein + 6 ligands ZIN1–6), and CHARMM36 SMO–BST (Smoothened–β-sitosterol, Mendeley v94vzbwzf3, two tpr variants — a water-stripped complex and a full-atom system with 63,055 SOL waters — and 64 tests) are covered by integration tests (`Tests/test_MD_case_*` and `Tests/unittests/`); all eight interaction types are validated on real data (halogen bonds and metal coordination are asserted as zero-result in the SMO–BST system, which contains no halogen or metal centre).
 
 ## Quick Start
@@ -24,6 +26,9 @@ An intermolecular interaction determination tool based on MD topology force fiel
 ```bash
 dii run -t md.tpr -f md.xtc -o out/ --ff amber      # detection → h5 (--ff: amber/gromos/charmm/opls)
 dii export -i out/hydrogen_bond.h5 -o out_export/  # export xvg/xpm/csv + overview
+
+pip install "duivyinteractions[viz]"                # optional Web dependencies
+dii web                                             # browse h5 locally; launch runs from /run
 ```
 
 ```{toctree}

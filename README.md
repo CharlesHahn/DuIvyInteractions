@@ -70,6 +70,15 @@ pipeline = Pipeline(ff="amber", strategy="two_pass")
 pipeline.run("md.tpr", "md.xtc", "out/", interactions=None)  # None=全部8类
 ```
 
+## Web UI
+
+```bash
+pip install "duivyinteractions[viz]"
+dii web
+```
+
+启动本地 Web 界面（默认 `127.0.0.1:8888`，端口占用时顺延，自动打开浏览器）：用 `+ load` 载入 h5 文件或输出目录，即可查看类型总览、pairs × frames 矩阵、逐帧明细、残基热点与单对 3D 结构；也可从 `+ run` 在后台发起 `dii run`。默认只监听本机、不提供文件上传。详见 `docs/guide/web.md`。
+
 ---
 
 # DuIvyInteraction (English)
@@ -143,3 +152,12 @@ from DuIvyInteractions.pipeline import Pipeline
 pipeline = Pipeline(ff="amber", strategy="two_pass")
 pipeline.run("md.tpr", "md.xtc", "out/", interactions=None)  # None = all 8 types
 ```
+
+## Web UI
+
+```bash
+pip install "duivyinteractions[viz]"
+dii web
+```
+
+Starts the local Web UI (default `127.0.0.1:8888`, port advances if occupied, opens the browser): use `+ load` to open h5 files or an output directory and inspect the type overview, pairs × frames matrix, per-frame details, residue hotspots, and per-pair 3D structures; `+ run` can launch `dii run` in the background. It listens on loopback by default and provides no file uploads. See `docs_en/guide/web.md`.

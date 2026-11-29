@@ -2,6 +2,27 @@
 
 `dii export` exports h5 results into three types of files: xvg / xpm / csv, and prints an overview to the terminal. This document describes the format and meaning of each file type and how to interpret them. The structure of the h5 file itself is described in {doc}`/reference/data_format`.
 
+> Besides the static files from `dii export`, `dii web` can inspect the h5 directly: the pairs × frames matrix, frame inspector, aggregate table/CSV, residue hotspots, and per-pair 3D view all work without exporting first; see the [Web Interface Guide](web.md). xvg/xpm/csv remain the right choice for offline plotting, archiving, and scripted processing.
+
+## Interactive Inspection in the Web UI
+
+Install the Web optional dependencies and start the server:
+
+```bash
+pip install "duivyinteractions[viz]"
+dii web
+```
+
+Load the output directory from the previous `dii run` (or a single h5) via `+ load`, then:
+
+- see pairs/frames, occupancy distribution, and flags per type on the overview page;
+- locate "which pair, at which frame" with the pairs × frames matrix and frame inspector on the type page;
+- sort/filter the aggregate table and download the same summary CSV as `dii export`;
+- inspect dataset-level/type-level residue distributions on the hot-spot page;
+- view the 3D structure (topology/trajectory required) and per-frame metrics on the pair page.
+
+The Web UI reads h5 directly; the `run/` provenance group only affects metadata display and 3D auto-load, not the statistical results in the h5. For figures embedded in papers or batch script processing, continue with the xvg/xpm/csv files described below.
+
 ## Overview (Printed to the Terminal)
 
 When running `dii export`, an overview is printed for each exported Interaction (`_print_overview` in `DII.py`):
@@ -133,3 +154,4 @@ Pair labels are used to locate the atoms of an interaction on the structure (the
 
 - To understand the detection criteria and geometric definitions for the 8 interaction types, see {doc}`/reference/criteria`.
 - To understand the result data format (h5), see {doc}`/reference/data_format`.
+- To inspect the matrix, per-frame details, and 3D structure interactively in a browser, see the [Web Interface Guide](web.md).

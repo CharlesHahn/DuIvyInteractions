@@ -2,6 +2,27 @@
 
 `dii export` 将 h5 结果导出为 xvg / xpm / csv 三类文件，并在终端打印概览。本文档说明每类文件的格式与含义，以及如何解读。h5 本身的数据结构见{doc}`/reference/data_format`。
 
+> 除 `dii export` 的静态文件外，也可以用 `dii web` 直接交互查看 h5：pairs × frames 矩阵、逐帧检查器、聚合表/CSV、残基热点与单对 3D 视图都不需要先导出；Web 界面的安装与用法见[Web 界面使用指南](web.md)。xvg/xpm/csv 仍适合离线绘图、归档与脚本处理。
+
+## 在 Web 中交互查看
+
+安装 Web 可选依赖后启动：
+
+```bash
+pip install "duivyinteractions[viz]"
+dii web
+```
+
+在 `+ load` 中载入本次 `dii run` 的输出目录（或单个 h5），即可：
+
+- 在总览页按类型查看 pairs/frames、占有率分布与 flags；
+- 在类型页用 pairs × frames 矩阵和帧检查器定位“哪一对、在哪一帧”存在；
+- 在聚合表中排序/筛选并下载与 `dii export` 同源的 summary CSV；
+- 在残基热点页查看数据集级/类型级的残基分布；
+- 在单对页查看 3D 结构（需要 topology/trajectory）与逐帧指标。
+
+Web 直接读取 h5；`run/` 溯源组只影响元数据展示与 3D 自动载入，不改变 h5 的统计结果。若需要把图嵌入论文或做批量脚本处理，继续使用下面介绍的 xvg/xpm/csv。
+
 ## 概览（打印到终端）
 
 运行 `dii export` 时，对每个被导出的 Interaction 先打印概览（`DII.py` 的 `_print_overview`）：
@@ -135,3 +156,4 @@ pair 标签用于在结构上定位相互作用的原子（各导出器的 `get_
 
 - 理解 8 类相互作用的检测判据与几何量定义，见{doc}`/reference/criteria`。
 - 理解结果数据格式（h5），见{doc}`/reference/data_format`。
+- 在浏览器中交互查看矩阵、逐帧明细与 3D 结构，见[Web 界面使用指南](web.md)。

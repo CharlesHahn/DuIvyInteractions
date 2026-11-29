@@ -1,6 +1,6 @@
 # 安装与环境配置
 
-本文档说明如何安装 DuIvyInteractions 并验证环境。包发布版本为 v0.0.4（`pyproject.toml`），结果文件采用 HDF5 格式版本 1.0。
+本文档说明如何安装 DuIvyInteractions 并验证环境。包发布版本为 0.2.0（`pyproject.toml`），结果文件采用 HDF5 格式版本 1.0。
 
 ## 系统要求
 
@@ -25,6 +25,7 @@
 可选依赖：
 
 - **开发/测试**：`pip install -e ".[dev]"` 额外安装 pytest（`[project.optional-dependencies].dev`）。
+- **Web 界面**：`pip install "duivyinteractions[viz]"` 额外安装 FastAPI、uvicorn、Jinja2 与 httpx（`[project.optional-dependencies].viz`）。0.2.0 的 wheel 已包含 Web 模板、静态资源与随包分发的 Mol\* / Plotly，无需 Node.js 构建链。Web 用法见[Web 界面使用指南](web.md)。
 
 ### MDAnalysis 版本与 tpr 兼容性
 
@@ -38,7 +39,7 @@ tpr 二进制解析依赖 MDAnalysis 对对应 GROMACS 版本（tpx 版本号）
 pip install duivyinteractions
 ```
 
-包名为 `duivyinteractions`（当前包版本 v0.0.4）。从 PyPI 安装需包已发布（发布状态以 PyPI 为准）；源码安装见下文"方式二"。安装时自动安装全部依赖，并在 PATH 注册 `dii` 命令（入口：`pyproject.toml` 的 `[project.scripts]`，指向 `DuIvyInteractions.DII:main`）。
+包名为 `duivyinteractions`（当前包版本 0.2.0）。从 PyPI 安装需包已发布（发布状态以 PyPI 为准）；源码安装见下文"方式二"。安装时自动安装全部依赖，并在 PATH 注册 `dii` 命令（入口：`pyproject.toml` 的 `[project.scripts]`，指向 `DuIvyInteractions.DII:main`）。
 
 ### 方式二：从源码安装（开发）
 
@@ -58,16 +59,17 @@ pip install -e .
 dii --help
 ```
 
-应输出（`run` 与 `export` 两个子命令已注册）：
+应输出（`run`、`web` 与 `export` 三个子命令已注册）：
 
 ```
-usage: dii [-h] {run,export} ...
+usage: dii [-h] {run,web,export} ...
 ```
 
-查看子命令参数（注意 `--ff` 的可选值与 `--strategy` 的可选值）：
+查看子命令参数（注意 `--ff` 与 `--strategy` 的可选值，以及 `dii web` 的 `--host` / `--port` / `--root` / `--token`）：
 
 ```bash
 dii run --help
+dii web --help
 dii export --help
 ```
 
@@ -88,4 +90,4 @@ pip show duivyinteractions
 
 ## 下一步
 
-安装完成后，进入[快速上手](quickstart)，用仓库自带的真实测试数据（Amber / GROMOS / CHARMM36）跑一遍完整流程。
+安装完成后，进入[快速上手](quickstart)，用仓库自带的真实测试数据（Amber / GROMOS / CHARMM36）跑一遍完整流程；已安装 `[viz]` 时可在得到 h5 后用[Web 界面](web.md)交互查看。

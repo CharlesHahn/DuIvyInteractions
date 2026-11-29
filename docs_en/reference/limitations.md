@@ -6,7 +6,7 @@ This document describes the tool's version information, supported scope, and kno
 
 | Item | Value |
 |:---|:---|
-| Software version | v0.0.4 |
+| Software version | 0.2.0 |
 | HDF5 result format version | 1.0 |
 | Supported Python | >= 3.9 |
 | Package name (PyPI) | `duivyinteractions` |
@@ -52,8 +52,18 @@ This document describes the tool's version information, supported scope, and kno
 
 ### Functional Scope
 
-- **Visualization**: results are exported as xvg/xpm (can be plotted with DuIvyTools/Xmgrace); built-in plotting in the tool is not implemented
+- **Visualization and Web inspection**: results can be exported as xvg/xpm by `dii export` for plotting with external tools such as DuIvyTools/Xmgrace; 0.2.0 also provides the local `dii web` interface, which reads h5 directly for interactive inspection (overview, pairs × frames matrix, frame inspector, aggregate table/CSV, residue hotspots, and a Mol\* 3D view for one pair). The Web 3D view is a **residue-level stick representation with group-center lines**, not an atom-pair dashed-line representation; bulk background water is not drawn, and only groups involved in the current interaction (including a bridging water in a water bridge) are shown. See the [Web Interface Guide](../guide/web.md).
 - **H-bond acceptor determination (fix A1, 2026-09-30)**: the cross-force-field issue of "ammonium/guanidinium/H-bearing pyrrole and other non-acceptor N being misjudged as acceptors" is fixed — all four force fields now exclude ordinary amide/ammonium/H-bearing pyrrole/guanidinium N type by type (based on force field types + chemical facts + literature), while retaining Pro N / H-free pyridine-type His N / neutral amines / nucleic-acid amino groups; measured effect (GROMOS system): acceptors 336→206, H-bond pairs 108→86, water bridges 2541→1698. The item-by-item justification is in `doc/acceptor_identification_evidence.md`
+
+### Web UI (dii web)
+
+- **3D requires server-side structure files**: both topology and trajectory must be provided; their paths must be inside `--root` and readable by the Web process. Auto-load depends on the h5 `run/` record and input file-size fingerprints; missing files or size changes are never loaded silently and require user confirmation.
+- **3D is residue-level**: interacting residues are emphasized as sticks and lines are drawn between group geometric centers; there is no per-atom contact geometry or atom-pair dashed line, so it cannot replace an atom-level interaction diagram.
+- **The matrix is delivered in full for the current filter**: the matrix endpoint returns every pair row under the current filter/sort (existence encoded as compressed RLE runs), with no server-side row pagination; with very many pairs or very long trajectories, the first matrix request can still produce a large JSON payload. The aggregate table is paginated, but the matrix is not.
+- **Single-user, in-process state**: loaded data sources, jobs, and the recent-job list live in Web-process memory and are lost on restart; there is no isolation when multiple users share one server, and no persistent job queue.
+- **h5 data sources only**: the Web UI does not read xvg/xpm/csv and does not replace `dii export`; the file browser lists directories and `*.h5` only (structure selection applies a separate suffix allowlist) and skips hidden directories and escaping symlinks.
+- **No file uploads**: all paths are read by the server; a Web-launched calculation only writes into the specified output directory, and there are no endpoints to delete or modify h5 files.
+- **The token provides no transport encryption**: tokens for non-loopback bindings travel over plain HTTP; do not expose the service directly to an untrusted network. For cross-machine access, use an SSH tunnel or an HTTPS reverse proxy. On Windows, a system-reserved port (`WinError 10013`) requires another port (e.g. `--port 9000`).
 
 ## Notes
 

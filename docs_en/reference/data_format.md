@@ -4,17 +4,49 @@
 
 ## Top-Level Structure
 
-The top level of an h5 file is an HDF5 container holding attributes and multiple interaction subgroups. `save_interactions` writes the top-level attributes `format_version` (currently `"1.0"`, see `FORMAT_VERSION` in `h5.py`) and `n_interactions`, then writes each `Interaction` as an `interaction_<i>` subgroup; on reading, `n_interactions` serves as the loop bound for reading them back.
+The top level of an h5 file is an HDF5 container holding attributes and multiple interaction subgroups. `save_interactions` writes the top-level attributes `format_version` (currently `"1.0"`, see `FORMAT_VERSION` in `h5.py`) and `n_interactions`, then writes each `Interaction` as an `interaction_<i>` subgroup; on reading, `n_interactions` serves as the loop bound for reading them back. In 0.2.0 an optional top-level `run/` provenance group may also be present (older h5 files do not have it).
 
 ```
 <file.h5>/
 ├── attrs
 │   ├── format_version = "1.0"      # format version (validated on reading; rejected if not matching)
 │   └── n_interactions              # number of Interaction objects (read loop bound)
+├── run/                            # optional: dii run provenance group (absent in older h5)
+│   ├── attrs
+│   │   ├── topology, trajectory, output   # input/output paths (absolute)
+│   │   ├── ff, strategy, pairing          # force field, strategy, pairing rule
+│   │   ├── mark_redundant                 # bool: whether --mark-redundant was requested
+│   │   └── created_at, dii_version, cwd   # creation time, version, working directory
+│   ├── interactions/                # string-array dataset: requested types
+│   ├── select/                      # string-array dataset: --select expressions
+│   ├── argv/                        # string-array dataset: equivalent command line
+│   └── inputs/                      # input file fingerprints
+│       └── attrs: topology_size, topology_mtime,
+│                  trajectory_size, trajectory_mtime
 ├── interaction_0/                  # first Interaction
 ├── interaction_1/                  # second (if any)
 └── ...
 ```
+
+> Like `flags/`, `run/` is an **optional** group: old readers ignore unknown groups without error; old code that loads and re-saves a file loses the group. Adding it does **not** bump `format_version` (still `1.0`).
+
+### Optional `run/` Provenance Group
+
+`run/` is written by `save_run_group` and records the origin of one `dii run`; the Web type page uses it for provenance and the pair page's 3D area uses it to try loading the structure automatically:
+
+| Location | Field | Meaning |
+|:-----|:-----|:-----|
+| `run/attrs` | `topology` / `trajectory` / `output` | tpr, trajectory, and output directory of this run (normalized to absolute paths when written) |
+| `run/attrs` | `ff` / `strategy` / `pairing` | force field, detection strategy, pairing rule |
+| `run/attrs` | `mark_redundant` | whether `--mark-redundant` was requested (bool) |
+| `run/attrs` | `created_at` / `dii_version` / `cwd` | creation time (local-timezone ISO string), package version, working directory |
+| `run/interactions` | string array | requested interaction types. An empty array usually means the default `all` was used (or the field was not recorded); actual results are defined by the `interaction_<i>` subgroups |
+| `run/select` | string array | `--select` expressions for this run; empty when unused |
+| `run/argv` | string array | canonical `dii` command line equivalent to this run |
+| `run/inputs/attrs` | `topology_size` / `topology_mtime` | tpr size in bytes and modification time (`-1` when stat failed) |
+| `run/inputs/attrs` | `trajectory_size` / `trajectory_mtime` | trajectory size in bytes and modification time (`-1` when stat failed) |
+
+`run/` records the paths and file fingerprints **at the time the h5 was generated**; it does not guarantee the files are still there. Web auto-load compares the current size with the recorded value; a missing file or a size change blocks auto-load and asks the user to confirm the paths. The group only affects display and auto-load, never the interaction statistics.
 
 ## Interaction Subgroup Structure
 
@@ -101,15 +133,23 @@ The `save_interactions` → `load_interactions` round trip guarantees losslessne
 
 ```python
 from DuIvyInteractions.io import load_interactions
+from DuIvyInteractions.io.h5 import load_run_meta
 
 its = load_interactions("out/salt_bridge.h5")  # List[Interaction]
 it = its[0]
 print(it.interaction_type, it.n_pairs, it.n_frames)
 print(it.existence.shape, it.metrics.keys(), it.times)
+
+record = load_run_meta("out/salt_bridge.h5")   # None for an older h5 without run/
+if record is not None:
+    print(record.meta.ff, record.meta.strategy, record.meta.created_at)
+    print(record.topology_size, record.topology_mtime)
 ```
 
 ## Compatibility
 
 - The top-level `format_version` is validated on reading; a mismatch with `FORMAT_VERSION = "1.0"` raises `ValueError` (older/newer files of a different version are rejected).
+- `run/` is optional: `load_interactions` reads only `interaction_<i>` subgroups, so the presence or absence of `run/` never changes the results; `load_run_meta` returns `None` for older h5 files. Adding `run/` does not bump the format version, which remains `1.0`.
+- `run/` records absolute paths and size/mtime fingerprints from run time; it does not guarantee the files still exist or are unchanged. Web auto-load uses them for its check and never silently uses an inconsistent structure.
 - The `path` parameter accepts `str` or `pathlib.Path`; an empty path raises `ValueError`, and illegal types such as BytesIO/None raise `TypeError` (to avoid silently producing junk files).
 - String reading is encoding-tolerant: `bytes` elements read back by h5py are uniformly `decode('utf-8')`d to str, ensuring cross-environment readability.

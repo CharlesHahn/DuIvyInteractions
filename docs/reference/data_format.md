@@ -4,17 +4,49 @@
 
 ## 顶层结构
 
-h5 文件顶层是一个 HDF5 容器，含属性（attrs）与多个 interaction 子组。`save_interactions` 写入顶层属性 `format_version`（当前 `"1.0"`，见 `h5.py` 的 `FORMAT_VERSION`）与 `n_interactions`，随后每个 `Interaction` 写为一个 `interaction_<i>` 子组；读取时以 `n_interactions` 为循环上界逐个读回。
+h5 文件顶层是一个 HDF5 容器，含属性（attrs）与多个 interaction 子组。`save_interactions` 写入顶层属性 `format_version`（当前 `"1.0"`，见 `h5.py` 的 `FORMAT_VERSION`）与 `n_interactions`，随后每个 `Interaction` 写为一个 `interaction_<i>` 子组；读取时以 `n_interactions` 为循环上界逐个读回。0.2.0 还可在顶层写出可选的 `run/` 运行溯源组（旧 h5 没有该组）。
 
 ```
 <file.h5>/
 ├── attrs
 │   ├── format_version = "1.0"      # 格式版本（读取时校验，不匹配则拒读）
 │   └── n_interactions              # Interaction 对象数量（读取循环上界）
+├── run/                            # 可选：dii run 运行溯源组（旧 h5 无此组）
+│   ├── attrs
+│   │   ├── topology, trajectory, output   # 输入/输出路径（绝对路径）
+│   │   ├── ff, strategy, pairing          # 力场、策略、配对规则
+│   │   ├── mark_redundant                 # bool，是否请求 --mark-redundant
+│   │   └── created_at, dii_version, cwd   # 创建时间、版本、工作目录
+│   ├── interactions/                # 字符串数组数据集：请求的类型
+│   ├── select/                      # 字符串数组数据集：--select 表达式
+│   ├── argv/                        # 字符串数组数据集：等价命令行
+│   └── inputs/                      # 输入文件指纹
+│       └── attrs: topology_size, topology_mtime,
+│                  trajectory_size, trajectory_mtime
 ├── interaction_0/                  # 第一个 Interaction
 ├── interaction_1/                  # 第二个（若有）
 └── ...
 ```
+
+> `run/` 与 `flags/` 一样是**可选**组：旧读者忽略未知组，不报错；旧代码读入后重存会丢失该组。新增该组不升 `format_version`（仍为 `1.0`）。
+
+### 可选 `run/` 溯源组
+
+`run/` 由 `save_run_group` 写出，记录一次 `dii run` 的来源参数，供 Web 类型页展示 provenance、供单对页 3D 区尝试自动载入结构：
+
+| 位置 | 字段 | 含义 |
+|:-----|:-----|:-----|
+| `run/attrs` | `topology` / `trajectory` / `output` | 本次运行的 tpr、轨迹与输出目录（生成时归一为绝对路径） |
+| `run/attrs` | `ff` / `strategy` / `pairing` | 力场、检测策略、配对规则 |
+| `run/attrs` | `mark_redundant` | 是否请求 `--mark-redundant`（bool） |
+| `run/attrs` | `created_at` / `dii_version` / `cwd` | 创建时间（本地时区 ISO 字符串）、包版本、工作目录 |
+| `run/interactions` | 字符串数组 | 请求的相互作用类型。空数组通常表示使用默认 `all`（或该字段未记录），实际结果以 `interaction_<i>` 子组为准 |
+| `run/select` | 字符串数组 | 本次的 `--select` 表达式；未使用时为空数组 |
+| `run/argv` | 字符串数组 | 与本次参数等价的规范 `dii` 命令行 |
+| `run/inputs/attrs` | `topology_size` / `topology_mtime` | tpr 的字节数与修改时间（stat 失败记 `-1`） |
+| `run/inputs/attrs` | `trajectory_size` / `trajectory_mtime` | 轨迹的字节数与修改时间（stat 失败记 `-1`） |
+
+`run/` 记录的是**生成 h5 时**的路径与文件指纹，不保证文件后来仍在原处。Web 的自动 3D 载入会比较当前的 size 与记录值：文件缺失或大小变化时拒绝自动加载，改由用户确认路径。该组只影响展示与自动载入，不参与相互作用统计。
 
 ## Interaction 子组结构
 
@@ -102,15 +134,23 @@ interaction_<i>/
 
 ```python
 from DuIvyInteractions.io import load_interactions
+from DuIvyInteractions.io.h5 import load_run_meta
 
 its = load_interactions("out/salt_bridge.h5")  # List[Interaction]
 it = its[0]
 print(it.interaction_type, it.n_pairs, it.n_frames)
 print(it.existence.shape, it.metrics.keys(), it.times)
+
+record = load_run_meta("out/salt_bridge.h5")   # 旧 h5 无 run/ 组时为 None
+if record is not None:
+    print(record.meta.ff, record.meta.strategy, record.meta.created_at)
+    print(record.topology_size, record.topology_mtime)
 ```
 
 ## 兼容性
 
 - 读取时校验顶层 `format_version`，与 `FORMAT_VERSION = "1.0"` 不匹配则抛 `ValueError`（拒绝不同版本的旧/新文件）。
+- `run/` 是可选组：`load_interactions` 只读 `interaction_<i>`，不会因缺少/存在 `run/` 改变结果；`load_run_meta` 在旧 h5 上返回 `None`。新增 `run/` 不升格式版本，仍为 `1.0`。
+- `run/` 记录的是运行时的绝对路径与 size/mtime 指纹，不保证文件仍存在或未被替换；Web 的自动 3D 载入据此判断，不会静默使用不一致的结构。
 - `path` 参数接受 `str` 或 `pathlib.Path`；空路径抛 `ValueError`，传入 BytesIO/None 等非法类型抛 `TypeError`（避免静默生成垃圾文件）。
 - 字符串读取按编码兜底：h5py 读回的 `bytes` 元素统一 `decode('utf-8')` 为 str，保证跨环境可读。

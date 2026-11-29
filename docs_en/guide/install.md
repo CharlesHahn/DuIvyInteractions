@@ -1,6 +1,6 @@
 # Installation and Environment Setup
 
-This document explains how to install DuIvyInteractions and verify the environment. The released package version is v0.0.4 (`pyproject.toml`), and result files use HDF5 format version 1.0.
+This document explains how to install DuIvyInteractions and verify the environment. The released package version is 0.2.0 (`pyproject.toml`), and result files use HDF5 format version 1.0.
 
 ## System Requirements
 
@@ -25,6 +25,7 @@ Installing DuIvyInteractions automatically installs the following Python depende
 Optional dependencies:
 
 - **Development/testing**: `pip install -e ".[dev]"` additionally installs pytest (the `[project.optional-dependencies].dev` entry).
+- **Web UI**: `pip install "duivyinteractions[viz]"` additionally installs FastAPI, uvicorn, Jinja2, and httpx (the `[project.optional-dependencies].viz` entry). The 0.2.0 wheel already contains the Web templates, static assets, and vendored Mol\* / Plotly, so no Node.js build chain is required. See the [Web Interface Guide](web.md).
 
 ### MDAnalysis Version and tpr Compatibility
 
@@ -38,7 +39,7 @@ Binary tpr parsing depends on MDAnalysis support for the corresponding GROMACS v
 pip install duivyinteractions
 ```
 
-The package name is `duivyinteractions` (current package version v0.0.4). Installing from PyPI requires the package to have been published (publication status is governed by PyPI); for source installation see "Method 2" below. All dependencies are installed automatically, and the `dii` command is registered on PATH (entry: `[project.scripts]` in `pyproject.toml`, pointing to `DuIvyInteractions.DII:main`).
+The package name is `duivyinteractions` (current package version 0.2.0). Installing from PyPI requires the package to have been published (publication status is governed by PyPI); for source installation see "Method 2" below. All dependencies are installed automatically, and the `dii` command is registered on PATH (entry: `[project.scripts]` in `pyproject.toml`, pointing to `DuIvyInteractions.DII:main`).
 
 ### Method 2: Install from Source (Development)
 
@@ -58,16 +59,17 @@ Check whether the command-line tool is available:
 dii --help
 ```
 
-It should output (with the two subcommands `run` and `export` registered):
+It should output (with the three subcommands `run`, `web`, and `export` registered):
 
 ```
-usage: dii [-h] {run,export} ...
+usage: dii [-h] {run,web,export} ...
 ```
 
-Inspect the subcommand arguments (note the choices of `--ff` and `--strategy`):
+Inspect the subcommand arguments (note the choices of `--ff` and `--strategy`, and the `--host` / `--port` / `--root` / `--token` options of `dii web`):
 
 ```bash
 dii run --help
+dii web --help
 dii export --help
 ```
 
@@ -88,4 +90,4 @@ pip show duivyinteractions
 
 ## Next Steps
 
-After installation, proceed to [Quick Start](quickstart) and run the full workflow with the real test data bundled with the repository (Amber / GROMOS / CHARMM36).
+After installation, proceed to [Quick Start](quickstart) and run the full workflow with the real test data bundled with the repository (Amber / GROMOS / CHARMM36); with `[viz]` installed, the resulting h5 files can be inspected in the [Web UI](web.md).
