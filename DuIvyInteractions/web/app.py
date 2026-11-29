@@ -25,13 +25,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
 from ..core.datas import Interaction
-from ..io.h5 import RunMeta, RunRecord, load_run_meta
+from ..io.h5 import RunRecord, load_run_meta
 from ..visualizers import (
     add_recent, aggregate_table, cell_values, export_table, fig_pair,
     frame_activity, frame_view, get_exporter, hotspot_segments,
     interaction_meta, load_recent,
     matrix_view, metric_stats, overview, pair_drilldown, pair_frames,
-    pair_summary, pair_types, parse_datasource, residue_hotspots,
+    pair_summary, pair_types, parse_datasource, residue_hotspots, run_meta,
     string_stats, type_summary,
 )
 # 聚合表首屏与 /api/rows 复用同一行组装/单位函数，避免两套格式化逻辑漂移。
@@ -66,6 +66,9 @@ HOTSPOT_CSV_COLUMNS = ("residue", "occupancy", "frames_active", "n_pairs",
                        "n_partners", "n_types", "types")
 HOTSPOT_DATASET_REQUIRED = "dataset not specified"
 CELL_DASH = "—"         # 聚合表空值占位（与页面渲染一致）
+# 3D 结构面板沿用旧的 run/ 字段集合（类型页展示完整 payload）
+PAIR_RUN_KEYS = ("topology", "trajectory", "ff", "strategy",
+                 "created_at", "dii_version", "argv", "interactions")
 TOKEN_COOKIE = "dii_token"
 SERVER_BROWSE_HINT = ("native picker unavailable on this host; "
                       "use the server folder browser")
@@ -1546,23 +1549,11 @@ def _structure_context(state: Dict[str, Any], interaction: Interaction,
 
 
 def _pair_run_meta(h5_path: str) -> Optional[Dict[str, Any]]:
-    """当前 pair 所属 h5 的 run/ 元信息（无 h5 / 无 run/ → None）。"""
-    if not h5_path:
+    """当前 pair 所属 h5 的 run/ 元信息（3D 页只投影既有契约字段）。"""
+    meta = run_meta(h5_path)
+    if meta is None:
         return None
-    try:
-        record = load_run_meta(h5_path)
-    except OSError:
-        return None
-    return _run_meta_payload(record.meta) if record else None
-
-
-def _run_meta_payload(meta: RunMeta) -> Dict[str, Any]:
-    """3D 页展示用的 run/ 字段（argv/interactions 转列表）。"""
-    return {"topology": meta.topology, "trajectory": meta.trajectory,
-            "ff": meta.ff, "strategy": meta.strategy,
-            "created_at": meta.created_at, "dii_version": meta.dii_version,
-            "argv": list(meta.argv),
-            "interactions": list(meta.interactions)}
+    return {key: meta[key] for key in PAIR_RUN_KEYS}
 
 
 def _render_run(request: Request, state: Dict[str, Any], browse_mode: str,
