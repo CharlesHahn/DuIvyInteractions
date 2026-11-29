@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="breadcrumb"><a href="/">overview</a> / <a href="/type/{{ type | urlencode }}">{{ type }}</a> / <span>pair {{ idx + 1 }}</span></div>
+
+<div id="pairHead">{% include "_pair_head.html" %}</div>
+
+{% include "_structure_view.html" %}
+
+<div id="pairSummary">{% include "_pair_summary.html" %}</div>
+
+<div id="pairGroups">{% include "_pair_groups.html" %}</div>
+
+<div class="panel">
+  <div id="pairChart" class="chart"></div>
+  {% if downsampled %}<p class="hint">curves are bucket-aggregated (mean per bucket); exact per-frame values are in the table below.</p>{% endif %}
+</div>
+
+<div class="panel frames-panel" id="framesPanel">
+  <div class="section-head compact">
+    <h2>frames</h2>
+    <div class="actions">
+      <button class="btn btn-sm" id="framesPrev" disabled>‹ earlier</button>
+      <span id="framesInfo" class="muted"></span>
+      <button class="btn btn-sm" id="framesNext" disabled>later ›</button>
+    </div>
+  </div>
+  <div class="table-wrap short" id="framesTable"><span class="muted">loading…</span></div>
+</div>
+
+<script id="pairFigure" type="application/json">{{ figure | tojson }}</script>
+<script id="pairConfig" type="application/json">{{ {"type": type, "idx": idx, "n_pairs": n_pairs} | tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+{# 单页合并：Mol* viewer 与 Plotly 曲线同页，两套资源都需加载 #}
+<link rel="stylesheet" href="/static/vendor/molstar.css">
+<script src="/static/vendor/molstar.js" data-once></script>
+<script src="/static/structure.js" data-once></script>
+{% if (browse_mode | default('picker')) == "server" %}
+<script src="/static/filepick.js"></script>
+{% endif %}
+<script src="/static/plotly-basic.min.js" data-once></script>
+<script src="/static/pair.js"></script>
+{% endblock %}
