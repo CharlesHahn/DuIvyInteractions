@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.0 (2026-11-29)
+
+### Web visualization
+
+- New local `dii web` UI: multiple datasets, type overview, pairs × frames matrix, pair drill-down, frame inspector and CSV download
+- 3D structure view (Mol\*): native trajectory frame switching, interaction residue sticks, group-center lines and P/T coloring
+- Residue hotspot analysis: dataset/type hotspots with per-molecule distribution bars
+- Run from the Web: `dii run` form, background jobs, live log, cancel and job history
+- Optional h5 `run/` provenance group; type page metadata shows run parameters, input fingerprints and equivalent command
+- Security hardening: token, root boundary, file-browse allowlist and security headers
+- Packaging fix: wheel includes `web/templates`, `web/static` and vendored Mol\*/Plotly assets
+
 ## v0.1.0 (2026-11-17)
 
 ### 2026-11-14

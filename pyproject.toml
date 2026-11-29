@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "duivyinteractions"
-version = "0.1.0"
+version = "0.2.0"
 description = "Molecular interaction detection tool based on MD topology force-field parameters"
 readme = "README.md"
 license = {text = "GPL-3.0"}
@@ -54,3 +54,6 @@ dii = "DuIvyInteractions.DII:main"
 [tool.setuptools.packages.find]
 include = ["DuIvyInteractions*"]
 exclude = ["tests*", "archive*", "docs*"]
+
+[tool.setuptools.package-data]
+"DuIvyInteractions.web" = ["templates/*.html", "static/*", "static/vendor/*"]

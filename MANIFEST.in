@@ -1,0 +1,2 @@
+recursive-include DuIvyInteractions/web/templates *.html
+recursive-include DuIvyInteractions/web/static *
