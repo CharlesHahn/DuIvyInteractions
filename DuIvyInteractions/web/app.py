@@ -38,8 +38,8 @@ from ..visualizers import (
 from ..visualizers.data import (
     TABLE_PAGE_SIZE, _columns, _table_rows, _units, merge_batches)
 from ..visualizers.structure import (
-    alignment_errors, cached_cif, interaction_expressions, load_universe,
-    structure_fingerprint,
+    alignment_errors, cached_cif, cached_cif_gzip, interaction_expressions,
+    load_universe, structure_fingerprint,
 )
 from .fsbrowse import (
     BYTES_PER_KB, H5_SUFFIX, LIST_LIMIT, SIZE_DECIMALS, confine,
@@ -714,10 +714,11 @@ def _register_structure_export(app: FastAPI, state: Dict[str, Any]) -> None:
     """结构级拓扑 mmCIF 与原始轨迹文件（按结构指纹做 immutable 缓存）。"""
 
     @app.get("/api/structure/topology", response_model=None)
-    def api_structure_topology(k: str = "", type: str = "",
+    def api_structure_topology(request: Request, k: str = "", type: str = "",
                                idx: Optional[int] = None) -> Response:
         # type/idx/v 仅为旧 URL 兼容而接受，内容与 pair 无关
-        return _topology_response(state, k)
+        accept_encoding = request.headers.get("accept-encoding", "").lower()
+        return _topology_response(state, k, "gzip" in accept_encoding)
 
     @app.get("/api/structure/trajectory", response_model=None)
     def api_structure_trajectory(k: str = "") -> Response:
@@ -885,10 +886,12 @@ def _structure_cache_headers(structure: Dict[str, Any],
             IMMUTABLE_CACHE_CONTROL if matched else SESSION_CACHE_CONTROL}
 
 
-def _locked_topology(structure: Dict[str, Any]) -> str:
-    """加锁取结构级拓扑文本（首次生成后按 Universe 缓存）。"""
+def _locked_topology(structure: Dict[str, Any], want_gzip: bool) -> bytes:
+    """加锁取结构级拓扑字节（gzip 或原文；首次生成后按 Universe 缓存）。"""
+    universe = structure["universe"]
     with structure["lock"]:
-        return cached_cif(structure["universe"])
+        return (cached_cif_gzip(universe) if want_gzip
+                else cached_cif(universe).encode("utf-8"))
 
 
 def _alignment_failure(structure: Dict[str, Any],
@@ -901,12 +904,18 @@ def _alignment_failure(structure: Dict[str, Any],
                         status_code=400)
 
 
-def _topology_response(state: Dict[str, Any], key: str) -> Response:
-    """结构级拓扑 mmCIF；旧 type/idx 参数忽略，key 匹配时可长期缓存。"""
+def _topology_response(state: Dict[str, Any], key: str,
+                       want_gzip: bool) -> Response:
+    """结构级拓扑 mmCIF；gzip 客户端拿预压缩字节，其余拿原文。"""
     structure = _structure_or_400(state)
-    return Response(_locked_topology(structure),
-                    media_type="chemical/x-cif",
-                    headers=_structure_cache_headers(structure, key))
+    headers = _structure_cache_headers(structure, key)
+    if want_gzip:
+        # Starlette 在 content-encoding 已设置时直接透传、不追加 Vary；
+        # 未压缩分支由 GZipMiddleware 自动追加 Vary，故这里只给 gzip 分支加。
+        headers["Vary"] = "Accept-Encoding"
+        headers["Content-Encoding"] = "gzip"
+    return Response(_locked_topology(structure, want_gzip),
+                    media_type="chemical/x-cif", headers=headers)
 
 
 def _interactions_response(state: Dict[str, Any], name: str,

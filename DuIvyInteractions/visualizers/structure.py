@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """3D 结构可视化纯函数层：打开拓扑/轨迹、导出拓扑 mmCIF、选择表达式。"""
 
+import gzip
 import hashlib
 import os
 import re
@@ -21,6 +22,7 @@ CIF_ALT_ID = "."
 CIF_MODEL_NUM = "1"
 CIF_OCCUPANCY = "1.00"
 CIF_B_FACTOR = "0.00"
+GZIP_LEVEL = 6  # CIF 预压缩级别（一次性成本，平衡体积与 CPU）
 CIF_ATOM = "ATOM"
 CIF_POLYMER = "polymer"
 CIF_NON_POLYMER = "non-polymer"
@@ -248,6 +250,16 @@ def cached_cif(universe: "mda.Universe") -> str:
     if cached is None:
         cached = topology_cif(universe)
         universe._dii_cif = cached
+    return cached
+
+
+def cached_cif_gzip(universe: "mda.Universe") -> bytes:
+    """结构级 mmCIF 的 gzip 字节（按 Universe 缓存；与 pair 无关）。"""
+    cached = getattr(universe, "_dii_cif_gzip", None)
+    if cached is None:
+        cached = gzip.compress(cached_cif(universe).encode("utf-8"),
+                               compresslevel=GZIP_LEVEL)
+        universe._dii_cif_gzip = cached
     return cached
 
 
