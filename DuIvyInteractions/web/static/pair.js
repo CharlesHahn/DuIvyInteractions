@@ -187,21 +187,14 @@
       "/panels";
   }
 
-  function dataUrl(idx) {
-    return "/api/pair/" + encodeURIComponent(cfg.type) + "/" + idx;
-  }
-
   function switchPair(target) {
     target = parseInt(target, 10);
     if (switching || isNaN(target)) return;
     if (target < 0 || target >= cfg.n_pairs) return;
     switching = true;
-    Promise.all([
-      fetch(panelUrl(target)).then(readJson),
-      fetch(dataUrl(target)).then(readJson)
-    ]).then(function (results) {
-      applyPanels(results[0]);
-      return applyPairData(results[1], target);
+    fetch(panelUrl(target)).then(readJson).then(function (panels) {
+      applyPanels(panels);
+      return applyPairData(panels.data, target);
     }).catch(function (error) {
       console.warn("[dii] pair switch failed", error);
       toast("failed to switch pair: " + (error && error.message

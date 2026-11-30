@@ -93,11 +93,34 @@ class TestUpdatePair:
             _source(), "clearMeasurements")
 
 
+class TestInteractionError:
+    def test_read_json_prefers_errors_array(self):
+        body = _function_body(_source(), "readJson")
+        assert "payload.errors" in body
+        assert 'errors.join("; ")' in body
+        assert "payload.detail || payload.error" in body
+
+    def test_interaction_error_persisted_and_rendered(self):
+        text = _source()
+        assert 'var interactionError = "";' in text
+        status = _function_body(text, "statusText")
+        assert '"interaction data: " + interactionError' in status
+        fetch = _function_body(text, "fetchInteractions")
+        assert "interactionError = \"\";" in fetch
+        assert "interactionError = String(error && error.message" in fetch
+
+    def test_status_marks_error_when_interaction_error(self):
+        text = _source()
+        assert text.count(
+            "setStatus(statusText(), failures > 0 || !!interactionError)") == 2
+
+
 class TestGroupSelection:
     def test_group_expression_first_expression_fallback(self):
         body = _function_body(_source(), "groupSelection")
         assert "residue.group_expression" in body
-        assert "residue.expression" in body
+        assert "residueSelector(residue)" in body
+        assert "residue.expression" not in body
 
     def test_residue_layer_uses_group_selection_for_water(self):
         body = _function_body(_source(), "residueLayerExpression")
@@ -107,7 +130,6 @@ class TestGroupSelection:
     def test_measurements_use_group_selection(self):
         body = _function_body(_source(), "groupLociStep")
         assert "groupSelection(residue)" in body
-        assert "residue.expression" in body
 
     def test_no_innerhtml_and_no_hex_palette(self):
         text = _source()

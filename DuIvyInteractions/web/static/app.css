@@ -1873,3 +1873,9 @@ details.structure-source[open] > summary {
 .viewer-dock[hidden] { display: none; }
 .structure-dock-slot { display: block; }
 body.routing { cursor: progress; }
+
+/* pjax 导航进度条：路由期间顶部 2px 动画（class 由 router 加/去） */
+@keyframes routing-bar { from { transform: translateX(-100%); } to { transform: translateX(320%); } }
+body.routing::before { content: ""; position: fixed; top: 0; left: 0; width: 35%; height: 2px;
+  background: var(--accent); z-index: 9999; pointer-events: none;
+  animation: routing-bar 0.9s linear infinite; }

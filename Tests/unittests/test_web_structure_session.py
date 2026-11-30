@@ -210,28 +210,29 @@ class TestStructureVersion:
 
 class TestStructureScript:
 
-    def test_version_parameter_constant(self):
-        assert 'VERSION_PARAM = "v"' in _structure_js()
-
-    def test_urls_carry_version_parameter(self):
+    def test_structure_key_replaces_version_parameter(self):
         text = _structure_js()
-        encoded = "encodeURIComponent(cfg.structure_version || 0)"
+        assert "VERSION_PARAM" not in text
+        assert "structure_key" in text
+
+    def test_urls_carry_structure_key(self):
+        text = _structure_js()
+        encoded = 'encodeURIComponent(cfg.structure_key || "")'
         for name in ("topologyUrl", "trajectoryUrl"):
             body = _function_body(text, name)
-            assert "VERSION_PARAM" in body, name
-            assert 'VERSION_PARAM + "="' in body, name
+            assert '"?k="' in body, name
             assert encoded in body, name
         topology = _function_body(text, "topologyUrl")
-        assert "type=" in topology and "idx=" in topology
+        assert "type=" not in topology and "idx=" not in topology
 
     def test_trajectory_loader_uses_versioned_url(self):
         body = _function_body(_structure_js(), "loadTrajectoryOnce")
         assert "url: trajectoryUrl()" in body
         assert "coordinates-url" in body
 
-    def test_version_falls_back_to_zero(self):
-        """旧页面/退化时缺 structure_version，URL 仍可取 v=0。"""
-        assert _structure_js().count("cfg.structure_version || 0") >= 2
+    def test_structure_key_falls_back_to_empty(self):
+        """旧页面/退化时缺 structure_key，URL 仍请求 k=（服务端回 no-store）。"""
+        assert _structure_js().count('cfg.structure_key || ""') >= 2
 
     def test_mismatch_hint_branch(self):
         text = _structure_js()

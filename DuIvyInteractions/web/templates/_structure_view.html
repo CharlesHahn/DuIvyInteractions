@@ -58,6 +58,7 @@
   "n_frames": {{ n_frames | default(0) }},
   "has_structure": {{ "true" if has_structure | default(false) else "false" }},
   "structure_version": {{ structure_version | default(0) }},
+  "structure_key": {{ structure_key | default("") | tojson }},
   "existence": {{ existence | default([], true) | tojson }},
   "pt_types": {{ pt_types | default([]) | tojson }},
   "trajectory": {{ trajectory | default("") | tojson }},

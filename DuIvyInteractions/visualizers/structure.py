@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """3D 结构可视化纯函数层：打开拓扑/轨迹、导出拓扑 mmCIF、选择表达式。"""
 
+import hashlib
+import os
 import re
 import threading
 from collections import OrderedDict
@@ -18,6 +20,7 @@ CIF_INS_CODE = "?"
 CIF_ALT_ID = "."
 CIF_MODEL_NUM = "1"
 CIF_OCCUPANCY = "1.00"
+CIF_B_FACTOR = "0.00"
 CIF_ATOM = "ATOM"
 CIF_POLYMER = "polymer"
 CIF_NON_POLYMER = "non-polymer"
@@ -34,9 +37,6 @@ CIF_ATOM_SITE_COLUMNS = (
     "_atom_site.pdbx_PDB_model_num",
     "_atom_site.Cartn_x", "_atom_site.Cartn_y", "_atom_site.Cartn_z",
     "_atom_site.occupancy", "_atom_site.B_iso_or_equiv")
-TAG_BASE = 100.0  # 打标原子的 B-factor 起点（第 k 个打标原子 = TAG_BASE + k）
-TAG_BAND = 0.25  # 选择表达式 B-factor 区间半宽
-NO_TAG = 0.0  # 未打标原子的 B-factor
 CHAIN_POOL = "ABCDEFGHJKLMNOPQRSTUVXYZ"  # 每个 segment 一个字母（不含 W/I）
 CHAIN_WATER = "W"
 CHAIN_ION = "I"
@@ -69,45 +69,52 @@ def load_universe(topology: str, trajectory: str) -> "mda.Universe":
     return universe
 
 
-def topology_cif(interaction: Any, idx: Optional[int],
-                 universe: "mda.Universe") -> str:
-    """第 0 帧全原子拓扑 mmCIF；该对原子保留 B-factor 标记（旧表达式兜底）。
+def structure_fingerprint(topology: str, trajectory: str) -> str:
+    """(路径|size|mtime_ns) 的 sha1 前 16 位；任一文件缺失返回 ""。"""
+    parts = []
+    try:
+        for path in (topology, trajectory):
+            stat = os.stat(path)
+            parts.append(f"{path}|{stat.st_size}|{stat.st_mtime_ns}")
+    except (OSError, TypeError, ValueError):
+        return ""
+    return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def topology_cif(universe: "mda.Universe") -> str:
+    """第 0 帧全原子拓扑 mmCIF（结构级，B-factor 恒 0.00）。
 
     auth_seq_id 原样使用残基编号（不再受 PDB 4 列截断），原子 id = 全局索引 + 1。
     """
     universe.trajectory[0]
-    tags = _tagged_factors(interaction, idx)
-    chains = residue_chains(universe)
-    classes = _residue_classes(universe)
+    chains = cached_chains(universe)
+    classes = cached_classes(universe)
     entities = _entity_ids(chains, classes)
     resindices = universe.atoms.resindices
     atom_chains = [chains[int(index)] for index in resindices]
     atom_entities = [entities[(atom_chains[position], classes[int(index)])]
                      for position, index in enumerate(resindices)]
     positions = _wrapped_positions(universe, range(universe.atoms.n_atoms))
-    rows = _cif_atom_rows(universe, atom_chains, atom_entities, positions,
-                          tags)
+    rows = _cif_atom_rows(universe, atom_chains, atom_entities, positions)
     header = [CIF_BLOCK, CIF_END, CIF_LOOP]
     header += list(CIF_ATOM_SITE_COLUMNS)
     return "\n".join(header + rows + [CIF_END]) + "\n"
 
 
 def _cif_atom_rows(universe: "mda.Universe", atom_chains: List[str],
-                   atom_entities: List[int], positions: "np.ndarray",
-                   tags: Dict[int, float]) -> List[str]:
+                   atom_entities: List[int],
+                   positions: "np.ndarray") -> List[str]:
     """全部原子的 _atom_site 行（serial = 全局索引 + 1，不截断）。"""
     rows = []
     for index, serial in enumerate(range(1, universe.atoms.n_atoms + 1)):
         rows.append(_cif_atom_row(
             universe, serial, index, atom_chains[index],
-            atom_entities[index], positions[index],
-            tags.get(index, NO_TAG)))
+            atom_entities[index], positions[index]))
     return rows
 
 
 def _cif_atom_row(universe: "mda.Universe", serial: int, global_index: int,
-                  chain: str, entity: int, xyz: Any,
-                  temp_factor: float = NO_TAG) -> str:
+                  chain: str, entity: int, xyz: Any) -> str:
     """单行 _atom_site 记录（auth_seq_id 用完整残基编号）。"""
     atom = universe.atoms[global_index]
     name = _cif_token(str(atom.name))
@@ -118,8 +125,7 @@ def _cif_atom_row(universe: "mda.Universe", serial: int, global_index: int,
         str(entity), str(int(atom.resindex) + 1), str(_residue_number(atom)),
         resname, chain, name, CIF_INS_CODE, CIF_MODEL_NUM,
         f"{float(xyz[0]):.3f}", f"{float(xyz[1]):.3f}",
-        f"{float(xyz[2]):.3f}", CIF_OCCUPANCY,
-        f"{float(temp_factor):.2f}"])
+        f"{float(xyz[2]):.3f}", CIF_OCCUPANCY, CIF_B_FACTOR])
 
 
 def _residue_classes(universe: "mda.Universe") -> Dict[int, str]:
@@ -202,13 +208,12 @@ def _segment_letters(residues: Any) -> List[str]:
 def interaction_expressions(interaction: Any, idx: int,
                             universe: Optional["mda.Universe"] = None
                             ) -> Dict[str, List[Dict[str, Any]]]:
-    """该对的 Mol* 选择表达式与原子全局索引（每组残基级 + 每原子 B-factor）。
+    """该对每组残基的选择器与原子全局索引（与 CIF 打标无关）。
 
-    表达式只用 b 区间定位 topology_cif 打标的原子，不依赖 chain/resi 编号。
     universe 为 None（未选结构）时仍给出 indices，residue_indices 为 None。
     """
     tagged = _atom_rows(interaction, idx)
-    chains = residue_chains(universe) if universe is not None else {}
+    chains = cached_chains(universe) if universe is not None else {}
     residues: List[Dict[str, Any]] = []
     position = 0
     for group in interaction.groups[idx]:
@@ -217,6 +222,33 @@ def interaction_expressions(interaction: Any, idx: int,
         residues.append(_group_expression(interaction, group, rows, universe,
                                           chains))
     return {"residues": residues}
+
+
+def cached_chains(universe: "mda.Universe") -> Dict[int, str]:
+    """残基索引 → chain 字母；按 Universe 惰性缓存（结构级不变量）。"""
+    cached = getattr(universe, "_dii_chains", None)
+    if cached is None:
+        cached = residue_chains(universe)
+        universe._dii_chains = cached
+    return cached
+
+
+def cached_classes(universe: "mda.Universe") -> Dict[int, str]:
+    """残基索引 → 实体类别；按 Universe 惰性缓存（结构级不变量）。"""
+    cached = getattr(universe, "_dii_classes", None)
+    if cached is None:
+        cached = _residue_classes(universe)
+        universe._dii_classes = cached
+    return cached
+
+
+def cached_cif(universe: "mda.Universe") -> str:
+    """结构级 mmCIF 文本（按 Universe 缓存；与 pair 无关）。"""
+    cached = getattr(universe, "_dii_cif", None)
+    if cached is None:
+        cached = topology_cif(universe)
+        universe._dii_cif = cached
+    return cached
 
 
 def _first_atom_elements(universe: "mda.Universe",
@@ -247,27 +279,11 @@ def _pair_atoms(interaction: Any, idx: int) -> List[Any]:
     return [atom for group in interaction.groups[idx] for atom in group.atoms]
 
 
-def _tagged_factors(interaction: Any,
-                    idx: Optional[int]) -> Dict[int, float]:
-    """该对原子的 global idx → B-factor 标记（无 interaction 时为空）。"""
-    if interaction is None or idx is None:
-        return {}
-    return {int(atom.atom_global_idx): TAG_BASE + position
-            for position, atom in enumerate(_pair_atoms(interaction, idx))}
-
-
-def _b_factor_expression(position: int) -> str:
-    """第 position 个打标原子的 B-factor 区间表达式。"""
-    return (f"b > {TAG_BASE + position - TAG_BAND:.2f} and "
-            f"b < {TAG_BASE + position + TAG_BAND:.2f}")
-
-
 def _atom_rows(interaction: Any, idx: int) -> List[Dict[str, Any]]:
-    """该对全部原子的名称、全局索引与 B-factor 表达式（顺序 = 打标序）。"""
+    """该对全部原子的名称与全局索引（原子顺序即下标，不依赖 CIF 打标）。"""
     return [{"name": str(atom.atom_name),
-             "global_idx": int(atom.atom_global_idx),
-             "expression": _b_factor_expression(position)}
-            for position, atom in enumerate(_pair_atoms(interaction, idx))]
+             "global_idx": int(atom.atom_global_idx)}
+            for atom in _pair_atoms(interaction, idx)]
 
 
 def _group_expression(interaction: Any, group: Any,
@@ -278,14 +294,12 @@ def _group_expression(interaction: Any, group: Any,
     residue = _group_residue(universe, group) if universe is not None else None
     selector = (_residue_selector(residue, chains)
                 if residue is not None else None)
-    expression = " or ".join(f"({row['expression']})" for row in rows)
     return {"label": group_label(interaction, group, universe),
             "residue_selector": selector,
             "is_water": (_is_water_residue(residue) if residue is not None
                          else group.group_type == "water"),
-            "expression": expression,
             "group_expression": _group_expression_by_name(
-                selector, rows, universe, group, expression),
+                selector, rows, universe, group),
             "indices": _group_indices(group),
             "residue_indices": _residue_indices(universe, group),
             "atoms": rows}
@@ -294,16 +308,17 @@ def _group_expression(interaction: Any, group: Any,
 def _group_expression_by_name(residue_selector: Optional[str],
                               rows: List[Dict[str, Any]],
                               universe: Optional["mda.Universe"],
-                              group: Any,
-                              fallback: str) -> Optional[str]:
-    """链/残基/原子名的精确组表达式；无结构或同名退化时回退 b 区间。"""
+                              group: Any) -> Optional[str]:
+    """链/残基/原子名的精确组表达式；同名原子退化时用整残基选择器。"""
     if universe is None or residue_selector is None:
         return None
     if _covers_whole_residue(universe, group):
         return residue_selector
     names = _residue_atom_names(universe, group)
     if len(set(names)) != len(names):
-        return fallback
+        # 同名原子无法用 name 精确区分；结构级 CIF 已移除 b 区间打标，
+        # 只退化为整残基选择器（有意的视觉取舍）。
+        return residue_selector
     clause = " or ".join("name " + str(row["name"]) for row in rows)
     return residue_selector + " and (" + clause + ")"
 

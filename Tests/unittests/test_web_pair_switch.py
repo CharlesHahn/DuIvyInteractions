@@ -17,7 +17,10 @@ STRUCTURE_JS = WEB_DIR / "static" / "structure.js"
 PAIR_TEMPLATE = WEB_DIR / "templates" / "pair.html"
 TYPE = "pi_stacking"
 PAIR_URL = f"/pair/{TYPE}/1"
-PANEL_KEYS = {"idx", "n_pairs", "head", "summary", "groups"}
+PANEL_KEYS = {"idx", "n_pairs", "head", "summary", "groups",
+              "data"}
+DATA_KEYS = {"groups", "existence", "pt_types", "n_frames",
+             "pair_label"}
 SWAP_TARGETS = (("head", "pairHead"), ("summary", "pairSummary"),
                 ("groups", "pairGroups"))
 FIGURE_PATTERN = r'<script id="pairFigure"[^>]*>(.*?)</script>'
@@ -57,6 +60,7 @@ class TestPanelsEndpoint:
     def test_payload_shape(self, client):
         data = _panels(client)
         assert set(data) == PANEL_KEYS
+        assert set(data["data"]) == DATA_KEYS
         assert data["idx"] == 1
         assert data["n_pairs"] == 10
 
@@ -142,12 +146,15 @@ def _function_body(text: str, name: str) -> str:
 
 
 class TestPairScript:
-    def test_calls_panels_and_pair_api(self):
+    def test_calls_panels_and_uses_data(self):
         text = _pair_js()
         body = _function_body(text, "switchPair")
         assert "/panels" in text
-        assert "panelUrl(" in body and "dataUrl(" in body
-        assert "Promise.all" in body
+        assert "panelUrl(" in body
+        assert "dataUrl(" not in text
+        assert "Promise.all" not in body
+        assert body.count("fetch(") == 1
+        assert "panels.data" in body
 
     def test_replaces_sections_without_innerhtml(self):
         text = _pair_js()

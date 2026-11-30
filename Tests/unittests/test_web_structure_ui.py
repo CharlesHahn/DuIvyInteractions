@@ -331,7 +331,7 @@ class TestNativeTrajectoryScript:
         assert "pair_label" in text
         assert "addDistance" in text
         center = _function_body(text, "groupLociStep")
-        assert "residue.expression" in center
+        assert "groupSelection(residue)" in center
         assert "rootLociOf(" in center
         step = _function_body(text, "segmentStep")
         assert "addDistance(first, second, text)" in step
@@ -371,11 +371,12 @@ class TestNativeTrajectoryScript:
                       "uniform", "colorParams"):
             assert token not in text, token
 
-    def test_water_residue_layer_uses_atom_expression(self):
+    def test_water_residue_layer_uses_group_selection(self):
         text = _structure_js()
         helper = _function_body(text, "residueLayerExpression")
         assert "isWaterResidue(residue)" in helper
-        assert "residue.expression" in helper
+        assert "groupSelection(residue)" in helper
+        assert "residue.expression" not in helper
         assert "residueSelector(residue)" in helper
 
     def test_mixed_layers_exclude_interaction_residues(self):
@@ -409,12 +410,13 @@ class TestNativeTrajectoryScript:
             assert token not in text, token
         assert "EXPRESSION_LANGUAGE = \"pymol\"" in text
 
-    def test_topology_request_carries_type_and_idx(self):
-        """拓扑 mmCIF 按该对原子打 B-factor 标记，请求必须带 type/idx。"""
+    def test_topology_request_carries_structure_key(self):
+        """拓扑 mmCIF 是结构级内容：请求只带结构指纹 key。"""
         body = _function_body(_structure_js(), "topologyUrl")
-        assert "type=" in body and "idx=" in body
+        assert '"?k="' in body
+        assert "cfg.structure_key" in body
         assert "TOPOLOGY_URL" in body
-        assert "encodeURIComponent(cfg.type)" in body
+        assert "type=" not in body and "idx=" not in body
 
     def test_expression_strings_are_passed_through_unchanged(self):
         """表达式原样交给 Mol* 解析：脚本里不得出现按空格/关键字改写表达式的代码。"""

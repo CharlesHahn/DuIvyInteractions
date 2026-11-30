@@ -39,7 +39,6 @@
   var AUTO_CONFIRM_HINT = " — confirm the paths";
   var AUTO_FAILED_PREFIX = "auto structure failed: HTTP ";
   /* 会话版本号：结构每次重选都自增，URL 变则缓存键变（绕开浏览器/代理缓存） */
-  var VERSION_PARAM = "v";
   var PICK_ENDPOINT = "/api/pick";
   var PICK_BODY = "mode=file&kind=structure";
 
@@ -134,6 +133,7 @@
   var topologySnapshot = "";    /* 最近一次通过校验的拓扑文本（超时诊断用） */
   var frame = clampFrame(cfg.frame || 0);  /* 后端注入的初始帧（缺省 0） */
   var measurements = [];        /* 当前帧的虚线测量 [{selection, representation}] */
+  var interactionError = "";    /* 最近一次 interactions 请求失败的服务端 detail */
   var residueRefs = [];         /* 当前 pair 的残基棍棒组件 ref（updatePair 整批替换） */
   var backgroundRefs = [];      /* 卡通/配体/离子背景组件 ref（updatePair 一并重建） */
   var mounted = false;          /* mount 幂等标记 */
@@ -170,8 +170,11 @@
   function readJson(response) {
     return response.json().then(function (payload) {
       if (!response.ok) {
-        var detail = payload && (payload.detail || payload.error)
-          ? (payload.detail || payload.error) : "HTTP " + response.status;
+        var errors = payload && payload.errors;
+        var detail = errors && errors.length ? errors.join("; ")
+          : (payload && (payload.detail || payload.error)
+            ? (payload.detail || payload.error)
+            : "HTTP " + response.status);
         throw new Error(String(detail));
       }
       return payload;
@@ -286,6 +289,9 @@
     var residues = data && data.residues ? data.residues : [];
     if (residues.length) parts.push(residues.length + " groups");
     if (focusPath) parts.push("focus: " + focusPath);
+    if (interactionError) {
+      parts.push("interaction data: " + interactionError);
+    }
     if (failures) parts.push(failures + " warnings");
     return parts.join(" · ");
   }
@@ -311,17 +317,16 @@
       "&idx=" + cfg.idx;
   }
 
-  /* 拓扑 mmCIF 由后端按该对原子打 B-factor 标记（表达式据此圈选），必须带 type/idx */
+  /* 拓扑 mmCIF 是结构级不变量：只带结构指纹 key，与 pair 无关 */
   function topologyUrl() {
-    return TOPOLOGY_URL + "?type=" + encodeURIComponent(cfg.type) +
-      "&idx=" + cfg.idx + "&" + VERSION_PARAM + "=" +
-      encodeURIComponent(cfg.structure_version || 0);
+    return TOPOLOGY_URL + "?k=" +
+      encodeURIComponent(cfg.structure_key || "");
   }
 
-  /* 原始轨迹文件同样按会话版本号取：URL 相同会复用上一次会话缓存的轨迹 */
+  /* 原始轨迹同样按结构指纹取；key 为空时服务端返回 no-store */
   function trajectoryUrl() {
-    return TRAJECTORY_URL + "?" + VERSION_PARAM + "=" +
-      encodeURIComponent(cfg.structure_version || 0);
+    return TRAJECTORY_URL + "?k=" +
+      encodeURIComponent(cfg.structure_key || "");
   }
 
   /* 后端 400 的 detail 才是真实原因（如原子名/原子数不一致），状态栏直接展示 */
@@ -364,12 +369,15 @@
 
   function fetchInteractions() {
     return fetch(interactionUrl()).then(readJson).then(function (payload) {
+      interactionError = "";
       data = payload || null;
       renderExistence(data && data.existence, data && data.pt_types);
       updateFrameRange();
       renderLegend(data && data.residues ? data.residues : []);
       return data;
     }).catch(function (error) {
+      interactionError = String(error && error.message
+        ? error.message : error);
       noteFailure("interaction data failed", error);
       data = null;
       return null;
@@ -768,22 +776,17 @@
       stickParams(RESIDUE_STICK_SIZE));
   }
 
-  /* 水残基的 residue_selector 可能因 PDB resSeq 4 列截断而命中其它水分子；
-     group_expression（后端给出，整水分子即 residue_selector）缺失时回退 b 区间。 */
+  /* 水残基整水分子用组选择器；其余残基用残基级选择器（整残基棍棒） */
   function residueLayerExpression(residue) {
-    if (isWaterResidue(residue)) {
-      return groupSelection(residue) ||
-        (residue && residue.expression ? String(residue.expression) : null);
-    }
+    if (isWaterResidue(residue)) return groupSelection(residue);
     return residueSelector(residue);
   }
 
-  /* 组级选择器：优先后端 group_expression（chain/resi + 原子名，与 pair 无关）；
-     缺失（无结构旧 payload）时回退 b 区间表达式。 */
+  /* 组级选择器：group_expression（chain/resi + 原子名），缺失回退 residue_selector */
   function groupSelection(residue) {
     if (!residue) return null;
     if (residue.group_expression) return String(residue.group_expression);
-    return residue.expression ? String(residue.expression) : null;
+    return residueSelector(residue);
   }
 
   /* 残基级选择器（后端 residue_selector）；缺失时该残基不建表示（不猜几何） */
@@ -1021,7 +1024,7 @@
       })
       .then(function () {
         if (seq === frameSeq) appliedSeq = seq;
-        setStatus(statusText(), failures > 0);
+        setStatus(statusText(), failures > 0 || !!interactionError);
       });
   }
 
@@ -1061,8 +1064,7 @@
   function groupLociStep(groups, index, loci) {
     return function () {
       var residue = groups[index];
-      var expression = groupSelection(residue) ||
-        (residue && residue.expression ? String(residue.expression) : null);
+      var expression = groupSelection(residue);
       if (!expression) return null;
       return buildScriptComponent(expression, TAG_MEASURE + index,
         "measure " + (index + 1)).then(function (result) {
@@ -1418,6 +1420,9 @@
   /* 原生轨迹控件（首帧/上一帧/下一帧）改帧后把当前帧同步回滑块与 existence 条；
      滑块拖动（pendingTimer）或换帧未落地（frameSeq != appliedSeq）时避让。 */
   function pollFrame() {
+    if (document.hidden) return;
+    var dock = document.getElementById("viewerDock");
+    if (!dock || dock.hidden) return;
     if (pendingTimer || frameSeq !== appliedSeq) return;
     var index = currentFrameIndex();
     if (index === null || index < 0 || index === frame) return;
@@ -1426,7 +1431,7 @@
     highlightFrame(index);
     updateFrameLabel(index);
     updateMeasurements(index).then(function () {
-      setStatus(statusText(), failures > 0);
+      setStatus(statusText(), failures > 0 || !!interactionError);
     });
   }
 
@@ -1671,6 +1676,9 @@
   }
 
   if (form) form.addEventListener("submit", selectStructure);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) pollFrame();
+  });
 
   /* ---------------- 挂载入口：幂等，外层可在切 pair 时复用同一 viewer ---------------- */
 

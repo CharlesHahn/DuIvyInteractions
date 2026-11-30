@@ -386,7 +386,7 @@ def d927_universe():
 
 @pytest.fixture(scope="module")
 def d927_topology_text(d927_universe):
-    return topology_cif(None, None, d927_universe)
+    return topology_cif(d927_universe)
 
 
 # ============================================================
@@ -470,13 +470,13 @@ class TestTopologyCif:
     """第 0 帧全原子拓扑 mmCIF：行数/chain 规则/编号/实体分类。"""
 
     def test_one_atom_line_per_atom(self, universe):
-        rows = _atom_lines(topology_cif(None, None, universe))
+        rows = _atom_lines(topology_cif(universe))
         assert len(rows) == universe.atoms.n_atoms
         assert [row["label_atom_id"] for row in rows] == [
             str(name) for name in universe.atoms.names]
 
     def test_cif_block_header_and_columns(self, universe):
-        lines = topology_cif(None, None, universe).splitlines()
+        lines = topology_cif(universe).splitlines()
         assert lines[0] == "data_dii"
         assert lines[2] == "loop_"
         columns = [line for line in lines if line.startswith("_atom_site.")]
@@ -488,7 +488,7 @@ class TestTopologyCif:
         assert widths == {20}
 
     def test_chain_rules_for_protein_water_and_ions(self, mixed_universe):
-        rows = _chain_rows(topology_cif(None, None, mixed_universe))
+        rows = _chain_rows(topology_cif(mixed_universe))
         assert rows[("ALA", 1)] == "A"
         assert rows[("MOL", 5)] == "A"  # 同一 segment → 同一 chain 字母
         assert rows[("SOL", 7)] == "W"
@@ -496,7 +496,7 @@ class TestTopologyCif:
         assert rows[("CL", 10)] == "I"
 
     def test_segments_get_distinct_chain_letters(self, segment_universe):
-        rows = _chain_rows(topology_cif(None, None, segment_universe))
+        rows = _chain_rows(topology_cif(segment_universe))
         assert rows[("ALA", 51)] == "A"
         assert rows[("GLY", 51)] == "B"
         rows = interaction_expressions(_segment_interaction(), 0,
@@ -514,7 +514,7 @@ class TestTopologyCif:
             residue_chains(universe)
 
     def test_resseq_is_auth_numbering(self, numbered_universe):
-        rows = _atom_lines(topology_cif(None, None, numbered_universe))
+        rows = _atom_lines(topology_cif(numbered_universe))
         assert {int(row["auth_seq_id"]) for row in rows
                 if row["label_comp_id"] == "TYR"} == {51}
         assert {int(row["auth_seq_id"]) for row in rows
@@ -536,7 +536,7 @@ class TestTopologyCif:
         assert len(pairs) == len(d927_universe.atoms.residues)
 
     def test_cif_has_no_conect_and_ends_with_hash(self, universe):
-        text = topology_cif(None, None, universe)
+        text = topology_cif(universe)
         assert "CONECT" not in text
         assert text.rstrip().endswith("#")
 
@@ -544,7 +544,7 @@ class TestTopologyCif:
         path = _write_pdb(tmp_path / "wrapped.pdb",
                           [("C1", (12.0, 2.0, 3.0), "C")])
         universe = load_universe(str(path), str(path))
-        row = _atom_lines(topology_cif(None, None, universe))[0]
+        row = _atom_lines(topology_cif(universe))[0]
         assert float(row["Cartn_x"]) == pytest.approx(2.0)
         assert float(row["Cartn_y"]) == pytest.approx(2.0)
 
@@ -552,18 +552,18 @@ class TestTopologyCif:
         path = _write_pdb(tmp_path / "nobox.pdb",
                           [("C1", (12.0, 2.0, 3.0), "C")], box=None)
         universe = load_universe(str(path), str(path))
-        row = _atom_lines(topology_cif(None, None, universe))[0]
+        row = _atom_lines(topology_cif(universe))[0]
         assert float(row["Cartn_x"]) == pytest.approx(12.0)
 
     def test_cif_lists_expected_chains(self, mixed_universe):
-        rows = _atom_lines(topology_cif(None, None, mixed_universe))
+        rows = _atom_lines(topology_cif(mixed_universe))
         assert len(rows) == mixed_universe.atoms.n_atoms
         assert sorted({row["label_asym_id"] for row in rows}) == [
             "A", "I", "W"]
 
     def test_entity_per_chain_and_class(self, mixed_universe):
         """蛋白/配体同链也分属不同实体；水与离子按类别分实体。"""
-        rows = _atom_lines(topology_cif(None, None, mixed_universe))
+        rows = _atom_lines(topology_cif(mixed_universe))
         entities = {}
         for row in rows:
             entities.setdefault((row["label_asym_id"],
@@ -573,34 +573,27 @@ class TestTopologyCif:
         assert entities[("W", "SOL")] != entities[("A", "ALA")]
         assert entities[("I", "NA")] == entities[("I", "CL")]
 
-    def test_tagged_atoms_get_unique_b_factors(self, numbered_universe):
-        interaction = _numbered_interaction()
-        rows = _b_factor_rows(topology_cif(interaction, 0, numbered_universe))
-        tagged = [value for _, value in rows if value != 0.0]
-        assert len(tagged) == len(
-            [atom for group in interaction.groups[0] for atom in group.atoms])
-        assert tagged == [100.0, 101.0, 102.0, 103.0]
+    def test_all_atoms_have_zero_b_factor(self, numbered_universe):
+        """结构级 CIF 不再打标：所有原子 B_iso_or_equiv 均为 0.00。"""
+        rows = _atom_lines(topology_cif(numbered_universe))
+        assert len(rows) == 4
+        assert {row["B_iso_or_equiv"] for row in rows} == {"0.00"}
 
-    def test_untagged_atoms_keep_zero_b_factor(self, water_universe):
-        rows = dict(_b_factor_rows(
-            topology_cif(_protein_interaction(), 0, water_universe)))
-        assert rows["OW"] == 0.0 and rows["HW1"] == 0.0
-        assert [rows[name] for name in ("N1", "H1", "O1", "O2")] == [
-            100.0, 101.0, 102.0, 103.0]
+    def test_water_atoms_also_have_zero_b_factor(self, water_universe):
+        rows = _atom_lines(topology_cif(water_universe))
+        assert rows
+        assert {row["B_iso_or_equiv"] for row in rows} == {"0.00"}
 
-    def test_tag_order_matches_expression_order(self, numbered_universe):
-        interaction = _numbered_interaction()
-        tagged = [name for name, value
-                  in _b_factor_rows(topology_cif(interaction, 0,
-                                                 numbered_universe))
-                  if value != 0.0]
+    def test_atom_rows_have_no_b_factor_expression(self, numbered_universe):
         residues = interaction_expressions(
-            interaction, 0, numbered_universe)["residues"]
-        assert tagged == [row["name"] for group in residues
-                          for row in group["atoms"]]
+            _numbered_interaction(), 0, numbered_universe)["residues"]
+        for group in residues:
+            assert "expression" not in group
+            for atom in group["atoms"]:
+                assert set(atom) == {"name", "global_idx"}
 
     def test_atom_id_is_global_index_plus_one(self, numbered_universe):
-        rows = _atom_lines(topology_cif(None, None, numbered_universe))
+        rows = _atom_lines(topology_cif(numbered_universe))
         assert [int(row["id"]) for row in rows] == [1, 2, 3, 4]
 
     def test_large_atom_ids_are_not_truncated(self, d927_topology_text):
@@ -659,12 +652,7 @@ class TestD927SegmentChains:
 
 
 class TestInteractionExpressions:
-    """Mol* 选择表达式（每组残基级 or 连接 + 每原子 b 区间）。"""
-
-    ATOM_BANDS = ["b > 99.75 and b < 100.25",
-                  "b > 100.75 and b < 101.25",
-                  "b > 101.75 and b < 102.25",
-                  "b > 102.75 and b < 103.25"]
+    """每组残基的选择器与原子索引（结构级 CIF 无 B-factor 打标）。"""
 
     def test_labels_and_residue_expressions(self, numbered_universe):
         residues = interaction_expressions(
@@ -672,47 +660,45 @@ class TestInteractionExpressions:
         assert [row["label"] for row in residues] == [
             "TYR50 (PDB 51) · aromatic_ring",
             "MOL142 (PDB 143) · aromatic_ring"]
-        assert [row["expression"] for row in residues] == [
-            f"({self.ATOM_BANDS[0]}) or ({self.ATOM_BANDS[1]})",
-            f"({self.ATOM_BANDS[2]}) or ({self.ATOM_BANDS[3]})"]
+        assert [row["residue_selector"] for row in residues] == [
+            "chain A and resi 51", "chain B and resi 143"]
+        assert all("expression" not in row for row in residues)
 
-    def test_one_expression_per_atom(self, numbered_universe):
+    def test_one_atom_row_per_group_atom(self, numbered_universe):
         residues = interaction_expressions(
             _numbered_interaction(), 0, numbered_universe)["residues"]
         assert [row["name"] for row in residues[0]["atoms"]] == ["CZ", "CE1"]
-        assert [row["expression"] for row in residues[0]["atoms"]] == (
-            self.ATOM_BANDS[:2])
         assert [row["name"] for row in residues[1]["atoms"]] == ["N16", "N17"]
-        assert [row["expression"] for row in residues[1]["atoms"]] == (
-            self.ATOM_BANDS[2:])
+        for group in residues:
+            for atom in group["atoms"]:
+                assert set(atom) == {"name", "global_idx"}
+                assert isinstance(atom["global_idx"], int)
 
-    def test_expressions_never_fall_back_to_chain_or_resi(
-            self, numbered_universe):
+    def test_no_b_factor_expressions_in_payload(self, numbered_universe):
         residues = interaction_expressions(
             _numbered_interaction(), 0, numbered_universe)["residues"]
-        expressions = [row["expression"] for row in residues] + [
-            atom["expression"] for group in residues
-            for atom in group["atoms"]]
-        assert all("chain" not in text and "resi" not in text
-                   for text in expressions)
+        texts = [row["group_expression"] or "" for row in residues]
+        texts += [str(atom) for group in residues for atom in group["atoms"]]
+        assert all("b >" not in text and "b <" not in text
+                   for text in texts)
 
     def test_residue_selector_uses_topology_chain_rules(self, numbered_universe):
         residues = interaction_expressions(
             _numbered_interaction(), 0, numbered_universe)["residues"]
         assert all(set(row) == {"label", "residue_selector", "is_water",
-                                "expression", "group_expression", "indices",
+                                "group_expression", "indices",
                                 "residue_indices", "atoms"}
                    for row in residues)
         assert [row["residue_selector"] for row in residues] == [
             "chain A and resi 51", "chain B and resi 143"]
-        chains = _chain_rows(topology_cif(None, None, numbered_universe))
+        chains = _chain_rows(topology_cif(numbered_universe))
         assert residues[0]["residue_selector"] == (
             f"chain {chains[('TYR', 51)]} and resi 51")
         assert residues[1]["residue_selector"] == (
             f"chain {chains[('MOL', 143)]} and resi 143")
 
     def test_water_group_expression_keeps_full_number(self, d927_universe):
-        """D2 关键：CIF 后水组表达式是 chain W and resi 15689（无 b 区间）。"""
+        """水组表达式仍是 chain W and resi 15689（无 b 区间）。"""
         interaction = load_interactions(
             str(H5_DATA_DIR / "water_bridge.h5"))[0]
         residues = interaction_expressions(
@@ -740,26 +726,17 @@ class TestInteractionExpressions:
             _numbered_interaction(), 0, numbered_universe)["residues"]
         assert [row["is_water"] for row in stack] == [False, False]
 
-    def test_water_bridge_groups_have_disjoint_bands(self, bridge_universe):
+    def test_water_bridge_groups_have_group_selectors(self, bridge_universe):
         residues = interaction_expressions(
             _water_bridge_interaction(), 0, bridge_universe)["residues"]
         assert [row["label"] for row in residues] == [
             "ALA1 · H_donor", "SOL2 · water", "LYS3 · H_acceptor"]
         assert [row["name"] for row in residues[1]["atoms"]] == ["OW", "HW1"]
         for row in residues:
-            assert row["expression"] == " or ".join(
-                f"({atom['expression']})" for atom in row["atoms"])
-            assert "resi" not in row["expression"]
-        bands = [_b_band(row["expression"])
-                 for group in residues for row in group["atoms"]]
-        assert bands == [(99.75, 100.25), (100.75, 101.25),
-                         (101.75, 102.25), (102.75, 103.25),
-                         (103.75, 104.25), (104.75, 105.25)]
-        for index, (low, high) in enumerate(bands):
-            others = bands[:index] + bands[index + 1:]
-            assert all(high < other_low or low > other_high
-                       for other_low, other_high in others)
-
+            assert row["group_expression"]
+            assert row["group_expression"].startswith(
+                row["residue_selector"])
+            assert "b >" not in row["group_expression"]
 
 class TestStructureSelect:
 
@@ -801,14 +778,14 @@ class TestTopologyRoute:
 
     def test_returns_full_topology_cif(self, client, pdb_file):
         _open_structure(client, pdb_file)
-        response = client.get("/api/structure/topology",
-                              params={"type": "hydrogen_bond", "idx": 0})
+        response = client.get("/api/structure/topology")
         assert response.status_code == 200
         assert response.headers["content-type"] == "chemical/x-cif"
+        assert response.headers["cache-control"] == "no-store"
         assert response.text.startswith("data_dii")
         rows = _b_factor_rows(response.text)
         assert len(rows) == len(ATOMS)
-        assert [value for _, value in rows] == [100.0, 101.0, 102.0, 103.0]
+        assert [value for _, value in rows] == [0.0, 0.0, 0.0, 0.0]
         assert response.text.rstrip().endswith("#")
 
     def test_mmcif_is_parseable_by_biopython(self):
@@ -824,8 +801,7 @@ class TestTopologyRoute:
             "topology": str(D927_TOPOLOGY),
             "trajectory": str(D927_TRAJECTORY)})
         assert opened.status_code == 200
-        topology = client.get("/api/structure/topology",
-                              params={"type": "pi_stacking", "idx": 0})
+        topology = client.get("/api/structure/topology")
         assert topology.status_code == 200
         structure = MMCIFParser(QUIET=True).get_structure(
             "dii", StringIO(topology.text))
@@ -838,34 +814,37 @@ class TestTopologyRoute:
         assert [atom.get_name() for atom in water[0].get_atoms()] == [
             "OW", "HW1", "HW2"]
 
-    def test_tags_only_pair_atoms_in_full_structure(self, water_client,
-                                                    water_pdb):
+    def test_serves_structure_level_cif_without_pair_tagging(self, water_client,
+                                                             water_pdb):
         _open_structure(water_client, water_pdb)
         response = water_client.get("/api/structure/topology",
                                     params={"type": "hydrogen_bond",
                                             "idx": 0})
         rows = dict(_b_factor_rows(response.text))
         assert len(rows) == len(WATER_ATOMS)
-        assert rows["OW"] == 0.0 and rows["HW1"] == 0.0
-        assert [rows[name] for name in ("N1", "H1", "O1", "O2")] == [
-            100.0, 101.0, 102.0, 103.0]
+        assert set(rows.values()) == {0.0}
 
-    def test_missing_pair_parameters_return_400(self, client, pdb_file):
+    def test_old_pair_parameters_still_return_200(self, client, pdb_file):
+        """结构级 CIF：旧 URL 的 type/idx 被忽略，仍返回同一份内容。"""
         _open_structure(client, pdb_file)
-        assert client.get("/api/structure/topology").status_code == 400
-        response = client.get("/api/structure/topology",
-                              params={"type": "hydrogen_bond"})
-        assert response.status_code == 400
-        assert response.json()["detail"] == "type and idx required"
+        plain = client.get("/api/structure/topology")
+        legacy = client.get("/api/structure/topology",
+                            params={"type": "hydrogen_bond", "idx": 0})
+        assert plain.status_code == 200
+        assert legacy.status_code == 200
+        assert legacy.content == plain.content
+        assert legacy.headers["cache-control"] == "no-store"
 
-    def test_alignment_errors_return_400(self, client, pdb_file, monkeypatch):
+    def test_topology_is_independent_of_pair_alignment(self, client, pdb_file,
+                                                       monkeypatch):
+        """拓扑是结构级内容，不应因 h5/结构原子不一致而 400。"""
         _open_structure(client, pdb_file)
         monkeypatch.setattr("DuIvyInteractions.web.app.alignment_errors",
                             lambda universe, interaction: ["atom 0: mismatch"])
         response = client.get("/api/structure/topology",
                               params={"type": "hydrogen_bond", "idx": 0})
-        assert response.status_code == 400
-        assert response.json()["errors"] == ["atom 0: mismatch"]
+        assert response.status_code == 200
+        assert response.text.startswith("data_dii")
 
     def test_without_selection_returns_400(self, client):
         response = client.get("/api/structure/topology")
@@ -929,12 +908,14 @@ class TestInteractionsRoute:
         assert data["existence"] == [1]
         assert data["n_atoms"] == len(NUMBERED_ATOMS)
 
-    def test_payload_carries_expressions(self, numbered_client, numbered_pdb):
+    def test_payload_carries_group_selectors(self, numbered_client,
+                                             numbered_pdb):
         data = self._payload(numbered_client, numbered_pdb).json()
-        assert [row["expression"] for row in data["residues"]] == [
-            "(b > 99.75 and b < 100.25) or (b > 100.75 and b < 101.25)",
-            "(b > 101.75 and b < 102.25) or (b > 102.75 and b < 103.25)"]
-        assert len(data["residues"][0]["atoms"]) == 2
+        rows = data["residues"]
+        assert [row["group_expression"] for row in rows] == [
+            "chain A and resi 51", "chain B and resi 143"]
+        assert all("expression" not in row for row in rows)
+        assert len(rows[0]["atoms"]) == 2
 
     def test_alignment_errors_return_400(self, numbered_client, numbered_pdb,
                                          monkeypatch):

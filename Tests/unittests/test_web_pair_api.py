@@ -24,9 +24,9 @@ D927_TOPOLOGY = D927_DIR / "md.tpr"
 D927_TRAJECTORY = D927_DIR / "md1ns.xtc"
 PAIR_KEYS = {"pair_label", "idx", "n_pairs", "n_frames", "flags", "existence",
              "pt_types", "groups", "summary", "figure", "topology"}
-GROUP_KEYS = {"label", "residue_selector", "is_water", "expression",
+GROUP_KEYS = {"label", "residue_selector", "is_water",
               "group_expression", "indices", "residue_indices", "atoms"}
-ATOM_KEYS = {"name", "global_idx", "expression"}
+ATOM_KEYS = {"name", "global_idx"}
 FIGURE_PATTERN = r'<script id="pairFigure"[^>]*>(.*?)</script>'
 
 
@@ -306,10 +306,12 @@ class TestGroupExpression:
         assert groups
         assert all(group["group_expression"] is None for group in groups)
 
-    def test_duplicate_atom_names_fall_back_to_b_bands(self, tmp_path):
+    def test_duplicate_atom_names_fall_back_to_whole_residue(self, tmp_path):
+        """同名原子无法用 name 精确区分 → 回退整残基选择器（无 b 区间）。"""
         pdb = _duplicate_name_pdb(tmp_path / "dup.pdb")
         universe = load_universe(str(pdb), str(pdb))
         row = interaction_expressions(
             _duplicate_interaction(), 0, universe)["residues"][0]
-        assert row["group_expression"] == row["expression"]
-        assert "b >" in row["group_expression"]
+        assert row["group_expression"] == row["residue_selector"]
+        assert "b >" not in row["group_expression"]
+        assert "name " not in row["group_expression"]

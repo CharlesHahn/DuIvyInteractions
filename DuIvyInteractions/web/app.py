@@ -38,7 +38,8 @@ from ..visualizers import (
 from ..visualizers.data import (
     TABLE_PAGE_SIZE, _columns, _table_rows, _units, merge_batches)
 from ..visualizers.structure import (
-    alignment_errors, interaction_expressions, load_universe, topology_cif,
+    alignment_errors, cached_cif, interaction_expressions, load_universe,
+    structure_fingerprint,
 )
 from .fsbrowse import (
     BYTES_PER_KB, H5_SUFFIX, LIST_LIMIT, SIZE_DECIMALS, confine,
@@ -85,7 +86,6 @@ TOO_MANY_FAILURES = "too many failed attempts"
 FORBIDDEN_HOST = "forbidden host"
 UNSUPPORTED_PATH = "unsupported path (expect a directory or .h5 file)"
 STRUCTURE_NOT_SELECTED = "structure not selected"
-STRUCTURE_PAIR_REQUIRED = "type and idx required"
 # 3D 页自动载入：h5 的 run/ 组记录不可用时的 reason（前端据此提示并回退手选）
 AUTO_NO_RUN_META = "no-run-meta"      # h5 没有 run/ 组
 AUTO_FILE_MISSING = "missing"         # 记录的文件不存在
@@ -135,6 +135,9 @@ STATIC_CACHE_CONTROL = "no-cache"
 # 拓扑/轨迹按当前会话的结构动态生成，响应不得进入浏览器或代理缓存：
 # 复用上一次会话的轨迹文件会让 Mol* 报 element count mismatch。
 SESSION_CACHE_CONTROL = "no-store"
+# 结构指纹匹配时拓扑/轨迹是 immutable 内容：可长期进入浏览器私有缓存
+IMMUTABLE_CACHE_CONTROL = "private, max-age=31536000, immutable"
+STRUCTURE_KEY_QUERY = "k"
 CACHE_CONTROL_HEADER = "Cache-Control"
 _AUTH_FAILURES: Dict[str, List[float]] = {}
 _AUTH_LOCK = threading.Lock()
@@ -708,19 +711,20 @@ def _register_structure_auto(app: FastAPI, state: Dict[str, Any],
 
 
 def _register_structure_export(app: FastAPI, state: Dict[str, Any]) -> None:
-    """拓扑 PDB（该对原子打 B-factor 标记）与原始轨迹文件。"""
+    """结构级拓扑 mmCIF 与原始轨迹文件（按结构指纹做 immutable 缓存）。"""
 
     @app.get("/api/structure/topology", response_model=None)
-    def api_structure_topology(type: str = "",
+    def api_structure_topology(k: str = "", type: str = "",
                                idx: Optional[int] = None) -> Response:
-        return _topology_response(state, type, idx)
+        # type/idx/v 仅为旧 URL 兼容而接受，内容与 pair 无关
+        return _topology_response(state, k)
 
     @app.get("/api/structure/trajectory", response_model=None)
-    def api_structure_trajectory() -> Response:
+    def api_structure_trajectory(k: str = "") -> Response:
         structure = _structure_or_400(state)
         return FileResponse(structure["trajectory"],
                             media_type="application/octet-stream",
-                            headers=_session_cache_headers())
+                            headers=_structure_cache_headers(structure, k))
 
 
 def _register_structure_interactions(app: FastAPI,
@@ -767,6 +771,7 @@ def _install_structure(state: Dict[str, Any], top_path: Path,
     universe = load_universe(str(top_path), str(traj_path))
     structure = {
         "topology": str(top_path), "trajectory": str(traj_path),
+        "key": structure_fingerprint(str(top_path), str(traj_path)),
         "universe": universe, "n_atoms": int(universe.atoms.n_atoms),
         "n_frames": len(universe.trajectory),
         "has_box": universe.dimensions is not None,
@@ -872,16 +877,18 @@ def _structure_or_400(state: Dict[str, Any]) -> Dict[str, Any]:
     return structure
 
 
-def _session_cache_headers() -> Dict[str, str]:
-    """会话相关响应的缓存头（拓扑/轨迹共用）。"""
-    return {CACHE_CONTROL_HEADER: SESSION_CACHE_CONTROL}
+def _structure_cache_headers(structure: Dict[str, Any],
+                             key: str) -> Dict[str, str]:
+    """结构级内容缓存头：请求 key 与当前结构指纹一致才 immutable。"""
+    matched = bool(key) and key == structure.get("key", "")
+    return {CACHE_CONTROL_HEADER:
+            IMMUTABLE_CACHE_CONTROL if matched else SESSION_CACHE_CONTROL}
 
 
-def _locked_topology(structure: Dict[str, Any], interaction: Interaction,
-                     idx: int) -> str:
-    """加锁生成带该对 B-factor 标记的拓扑 mmCIF 文本。"""
+def _locked_topology(structure: Dict[str, Any]) -> str:
+    """加锁取结构级拓扑文本（首次生成后按 Universe 缓存）。"""
     with structure["lock"]:
-        return topology_cif(interaction, idx, structure["universe"])
+        return cached_cif(structure["universe"])
 
 
 def _alignment_failure(structure: Dict[str, Any],
@@ -894,19 +901,12 @@ def _alignment_failure(structure: Dict[str, Any],
                         status_code=400)
 
 
-def _topology_response(state: Dict[str, Any], name: str,
-                       idx: Optional[int]) -> Response:
-    """该对打标后的拓扑 mmCIF（type/idx 缺失 → 400）。"""
+def _topology_response(state: Dict[str, Any], key: str) -> Response:
+    """结构级拓扑 mmCIF；旧 type/idx 参数忽略，key 匹配时可长期缓存。"""
     structure = _structure_or_400(state)
-    if not name or idx is None:
-        raise HTTPException(status_code=400, detail=STRUCTURE_PAIR_REQUIRED)
-    interaction = _pair_interaction(state, name, idx)
-    failure = _alignment_failure(structure, interaction)
-    if failure:
-        return failure
-    return Response(_locked_topology(structure, interaction, idx),
+    return Response(_locked_topology(structure),
                     media_type="chemical/x-cif",
-                    headers=_session_cache_headers())
+                    headers=_structure_cache_headers(structure, key))
 
 
 def _interactions_response(state: Dict[str, Any], name: str,
@@ -1453,6 +1453,7 @@ def _pair_page_context(state: Dict[str, Any], name: str, idx: int,
         "title": payload["pair_label"], "type": name, "idx": idx,
         "n_pairs": payload["n_pairs"], "n_frames": payload["n_frames"],
         "pair_label": payload["pair_label"], "meta": payload["meta"],
+        "groups": payload["groups"],
         "summary": payload["summary"],
         "downsampled": payload["downsampled"],
         "flags": payload["flags"], "figure": payload["figure"],
@@ -1477,7 +1478,17 @@ def _pair_panels(state: Dict[str, Any], name: str,
     context = _pair_page_context(state, name, idx)
     panels = {key: TEMPLATES.get_template(template).render(context)
               for key, template in PAIR_PANEL_TEMPLATES}
-    return {"idx": context["idx"], "n_pairs": context["n_pairs"], **panels}
+    return {
+        "idx": context["idx"], "n_pairs": context["n_pairs"], **panels,
+        # 与 /api/pair 同一份 payload（context 里已含），前端一次请求即可更新 3D
+        "data": {
+            "groups": context["groups"],
+            "existence": context["existence"],
+            "pt_types": context["pt_types"],
+            "n_frames": context["n_frames"],
+            "pair_label": context["pair_label"],
+        },
+    }
 
 
 def _render_pair(request: Request, state: Dict[str, Any], name: str,
@@ -1543,6 +1554,7 @@ def _structure_context(state: Dict[str, Any], interaction: Interaction,
         "trajectory_name": os.path.basename(trajectory),
         "n_atoms": structure["n_atoms"] if structure else 0,
         "structure_version": structure["version"] if structure else 0,
+        "structure_key": structure["key"] if structure else "",
         "run_meta": run_meta,
         "auto_attempt": _auto_attempt(structure, run_meta),
     }
