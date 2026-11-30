@@ -69,7 +69,7 @@ def test_every_load_scene_call_has_reason():
     calls = re.findall(r"loadScene\(([^)]*)\)", text)
     call_args = [value.strip() for value in calls[1:]]
     assert '"mount"' in call_args
-    assert '"reload"' in call_args
+    assert '"reload"' not in call_args
     assert all(value for value in call_args), call_args
 
 
@@ -78,17 +78,12 @@ def test_mount_path_starts_load_scene():
     assert 'loadScene("mount")' in body
 
 
-def test_reload_path_clears_all_layers_then_reloads():
-    body = _function_body("reloadStructure")
-    assert "clearMeasurements()" in body
-    assert "clearResidueLayers()" in body
-    assert "clearBackgroundLayers()" in body
-    assert 'loadScene("reload")' in body
-    order = [body.index("clearMeasurements()"),
-             body.index("clearResidueLayers()"),
-             body.index("clearBackgroundLayers()"),
-             body.index('loadScene("reload")')]
-    assert order == sorted(order)
+def test_cross_structure_reloads_whole_page():
+    text = _source()
+    assert "reloadStructure" not in text
+    body = _function_body("decideAttach")
+    assert "window.location.reload()" in body
+    assert "Mol*" in body or "loadTrajectory" in body
 
 
 def test_attach_reloads_only_when_structure_differs():
@@ -96,9 +91,9 @@ def test_attach_reloads_only_when_structure_differs():
     assert "decideAttach(" in attach
     body = _function_body("decideAttach")
     assert "sameStructure(config)" in body
-    assert "reloadStructure()" in body
+    assert "window.location.reload()" in body
     guard = body.index("if (same)")
-    reload = body.index("reloadStructure()")
+    reload = body.index("window.location.reload()")
     assert guard < reload
 
 

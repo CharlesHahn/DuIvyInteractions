@@ -59,8 +59,9 @@ def test_background_layers_built_only_on_mount_and_reload():
     assert "buildLigandLayer()" in body
     assert "residues" not in body
     assert "buildBackgroundLayers()" in _function_body(text, "buildLayers")
-    assert 'loadScene("reload")' in _function_body(text, "reloadStructure")
+    assert 'loadScene("mount")' in _function_body(text, "initViewer")
     assert "buildBackgroundLayers()" not in _function_body(text, "updatePair")
+    assert "reloadStructure" not in text
 
 
 def test_clear_functions_have_disjoint_responsibilities():
@@ -71,9 +72,10 @@ def test_clear_functions_have_disjoint_responsibilities():
     assert "residueRefs" in residue
     assert "backgroundRefs" in background
     assert "residueRefs" not in background
-    reload_body = _function_body(text, "reloadStructure")
-    assert "clearResidueLayers()" in reload_body
-    assert "clearBackgroundLayers()" in reload_body
+    assert "reloadStructure" not in text
+    update = _function_body(text, "updatePair")
+    assert "clearResidueLayers()" in update
+    assert "clearBackgroundLayers()" not in update
 
 
 def test_update_pair_reports_timing_and_keeps_background():

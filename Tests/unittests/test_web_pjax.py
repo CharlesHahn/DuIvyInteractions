@@ -193,7 +193,7 @@ class TestStructureDockLifecycle:
         body = _function_body(_structure_js(), "decideAttach")
         assert "structureDockSlot" in body
         assert "sameStructure(config)" in body
-        assert "reloadStructure()" in body
+        assert "window.location.reload()" in body
         helper = _function_body(_structure_js(), "sameStructure")
         assert "currentStructure.topology" in helper
         assert "currentStructure.trajectory" in helper

@@ -1413,11 +1413,11 @@
       } else if (!ready) {
         result = Promise.resolve({ attached: true, reloaded: false });
       } else {
+        /* Mol* loadTrajectory 只追加新 model、不清旧状态；跨结构必须整页
+           reload 重建 viewer，否则画面仍会显示上一个数据集的结构。 */
         reloaded = true;
-        result = reloadStructure().then(function () {
-          resizeViewer();
-          return { attached: true, reloaded: true };
-        });
+        window.location.reload();
+        result = Promise.resolve({ attached: true, reloaded: true });
       }
     }
     console.warn("[dii] dock attach", {
@@ -1429,18 +1429,6 @@
       to: structureKey(config)
     });
     return result;
-  }
-
-  /* 拓扑/轨迹变了：残基、背景、测量全部清掉后重新载入（viewer 容器不销毁） */
-  function reloadStructure() {
-    frame = clampFrame(cfg.frame || 0);
-    return clearMeasurements()
-      .then(function () { return clearResidueLayers(); })
-      .then(function () { return clearBackgroundLayers(); })
-      .then(function () {
-        data = null;
-        return loadScene("reload");
-      });
   }
 
   /* 移回 body 末尾并保持 hidden；viewer/trajectory 不销毁、不重置 */
@@ -1801,9 +1789,9 @@
         cfg.n_frames = payload.n_frames || cfg.n_frames;
         cfg.auto_attempt = false;
         syncSourcePanel(cfg.topology, cfg.trajectory);
-        return reloadStructure().then(function () {
-          return refreshPairData();
-        });
+        /* 跨结构不走原地：Mol* loadTrajectory 会保留旧 model，必须整页重建 */
+        window.location.reload();
+        return null;
       });
     });
   }

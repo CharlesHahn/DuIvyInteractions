@@ -189,9 +189,9 @@ def test_auto_switch_in_place_control_flow():
     assert "autoFallback(" in body
     assert "structure_key" in body
     assert "cfg.auto_attempt = false" in body
-    assert "reloadStructure()" in body
-    assert "refreshPairData()" in body
     assert "window.location.reload()" in body
+    assert "reloadStructure" not in body
+    assert "refreshPairData(" not in body
     assert "updatePair(" not in body
 
 
@@ -220,10 +220,12 @@ class TestSourcePanelSync:
         assert "innerHTML" not in body
         assert "textContent" in body
 
-    def test_sync_called_before_reload_structure(self):
+    def test_sync_called_before_full_reload(self):
         body = _function_body("autoSwitchInPlace")
         assert "syncSourcePanel(cfg.topology, cfg.trajectory);" in body
-        assert body.index("syncSourcePanel(") < body.index("reloadStructure(")
+        tail = body[body.index("cfg.auto_attempt = false"):]
+        assert tail.index("syncSourcePanel(") < tail.index(
+            "window.location.reload()")
 
     def test_sync_merges_config_fields(self):
         body = _function_body("syncSourcePanel")
