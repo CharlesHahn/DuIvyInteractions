@@ -1350,7 +1350,12 @@
       if (dock.parentNode !== slot) slot.appendChild(dock);
       dock.hidden = false;
       cfg = config;
-      if (same) {
+      if (!config.has_structure || !config.structure_key) {
+        detach();
+        setStatus("select topology and trajectory to load the structure",
+          false);
+        result = Promise.resolve({ attached: false, reloaded: false });
+      } else if (same) {
         frame = clampFrame(frame);
         renderExistence(cfg.existence || [], cfg.pt_types || []);
         updateFrameRange();
@@ -1618,7 +1623,8 @@
     openButton.disabled = true;
     setStatus("opening structure…", false);
     var body = "topology=" + encodeURIComponent(topology) +
-      "&trajectory=" + encodeURIComponent(trajectoryPath);
+      "&trajectory=" + encodeURIComponent(trajectoryPath) +
+      "&type=" + encodeURIComponent(cfg.type || "");
     fetch(SELECT_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },

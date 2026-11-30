@@ -138,6 +138,7 @@ SESSION_CACHE_CONTROL = "no-store"
 # 结构指纹匹配时拓扑/轨迹是 immutable 内容：可长期进入浏览器私有缓存
 IMMUTABLE_CACHE_CONTROL = "private, max-age=31536000, immutable"
 STRUCTURE_CHANGED_DETAIL = "structure changed; reload the page"
+STRUCTURE_REGISTRY_LIMIT = 4
 STRUCTURE_KEY_QUERY = "k"
 CACHE_CONTROL_HEADER = "Cache-Control"
 _AUTH_FAILURES: Dict[str, List[float]] = {}
@@ -149,7 +150,8 @@ def create_app(token: str = "", browse_mode: str = "picker", root: str = "",
     """创建 FastAPI 应用（数据源状态 = 服务端内存，单用户）。"""
     manager = JobManager(root=root)
     state: Dict[str, Any] = {"sources": [], "batch_items": {}, "items": [],
-                             "structure": None, "structure_version": 0,
+                             "structure": None, "structures": {},
+                             "structure_version": 0,
                              "browse_mode": browse_mode,
                              "jobs": manager}
     app = FastAPI(title="DII Web", docs_url=None, redoc_url=None,
@@ -701,7 +703,8 @@ def _register_structure_select(app: FastAPI, state: Dict[str, Any],
         body = await request.body()
         return await run_in_threadpool(
             _select_structure, state, root,
-            _form_value(body, "topology"), _form_value(body, "trajectory"))
+            _form_value(body, "topology"), _form_value(body, "trajectory"),
+            _form_value(body, "type"))
 
 
 def _register_structure_auto(app: FastAPI, state: Dict[str, Any],
@@ -727,8 +730,9 @@ def _register_structure_export(app: FastAPI, state: Dict[str, Any]) -> None:
 
     @app.get("/api/structure/trajectory", response_model=None)
     def api_structure_trajectory(k: str = "") -> Response:
-        structure = _structure_or_400(state)
-        if key_is_stale(structure, k):
+        structure = (_structure_by_key(state, k) if k
+                     else _structure_or_400(state))
+        if k and structure is None:
             raise HTTPException(status_code=409,
                                 detail=STRUCTURE_CHANGED_DETAIL)
         return FileResponse(structure["trajectory"],
@@ -768,19 +772,27 @@ def _register_run_api(app: FastAPI, state: Dict[str, Any]) -> None:
 
 
 def _select_structure(state: Dict[str, Any], root: str, topology: str,
-                      trajectory: str) -> Response:
-    """打开并记录结构（会话版本号自增，供前端 URL 变体使用）。"""
+                      trajectory: str, type_name: str = "") -> Response:
+    """打开并记录结构；给定 type 时安装到其所属批次（否则沿用全局最近结构）。"""
+    source = ""
+    if type_name:
+        try:
+            h5_path, _ = _find_interaction(_source(state)[1], type_name)
+        except HTTPException as error:
+            return JSONResponse({"detail": error.detail},
+                                status_code=error.status_code)
+        source = _h5_source(state, h5_path)
     try:
         payload = _install_structure(state, _structure_path(root, topology),
-                                     _structure_path(root, trajectory))
+                                     _structure_path(root, trajectory), source)
     except ValueError as error:
         return _structure_bad_request(error)
     return JSONResponse(payload)
 
 
 def _install_structure(state: Dict[str, Any], top_path: Path,
-                       traj_path: Path) -> Dict[str, Any]:
-    """打开结构并写入会话状态（失败抛 ValueError，版本号自增）。"""
+                       traj_path: Path, source: str = "") -> Dict[str, Any]:
+    """打开结构并写入会话状态（source 非空时登记到该批次；版本号自增）。"""
     universe = load_universe(str(top_path), str(traj_path))
     structure = {
         "topology": str(top_path), "trajectory": str(traj_path),
@@ -793,6 +805,12 @@ def _install_structure(state: Dict[str, Any], top_path: Path,
     state["structure_version"] = int(state.get("structure_version", 0)) + 1
     structure["version"] = state["structure_version"]
     state["structure"] = structure
+    if source:
+        registry = state.setdefault("structures", {})
+        registry.pop(source, None)
+        registry[source] = structure
+        while len(registry) > STRUCTURE_REGISTRY_LIMIT:
+            del registry[next(iter(registry))]
     return {"ok": True, "n_atoms": structure["n_atoms"],
             "n_frames": structure["n_frames"],
             "has_box": structure["has_box"],
@@ -820,7 +838,8 @@ def _auto_structure(state: Dict[str, Any], root: str,
     if conflict:
         return conflict
     try:
-        payload = _install_structure(state, top_path, traj_path)
+        payload = _install_structure(state, top_path, traj_path,
+                                     _h5_source(state, h5_path))
     except ValueError as error:
         return _structure_bad_request(error)
     return _auto_payload(payload, top_path, traj_path)
@@ -906,16 +925,17 @@ def _structure_cache_headers(structure: Dict[str, Any],
 
 
 def _structure_status(state: Dict[str, Any], name: str) -> Dict[str, Any]:
-    """服务端权威结构状态（不依赖页面快照）；type 缺失/未知不报错。"""
-    structure = state.get("structure")
-    auto_attempt = False
-    if structure is not None and name:
+    """服务端权威结构状态（按 type 所属批次）；type 缺失/未知不报错。"""
+    h5_path = None
+    if name:
         try:
             h5_path, _ = _find_interaction(_source(state)[1], name)
         except HTTPException:
             h5_path = None
-        if h5_path:
-            auto_attempt = _auto_attempt(structure, _pair_run_meta(h5_path))
+    structure = _structure_for(state, h5_path) if h5_path else None
+    auto_attempt = False
+    if h5_path:
+        auto_attempt = _auto_attempt(structure, _pair_run_meta(h5_path))
     return {
         "has_structure": structure is not None,
         "version": structure["version"] if structure else 0,
@@ -947,9 +967,10 @@ def _alignment_failure(structure: Dict[str, Any],
 
 def _topology_response(state: Dict[str, Any], key: str,
                        want_gzip: bool) -> Response:
-    """结构级拓扑 mmCIF；gzip 客户端拿预压缩字节，其余拿原文。"""
-    structure = _structure_or_400(state)
-    if key_is_stale(structure, key):
+    """结构级拓扑 mmCIF；按 key 服务任意已注册结构，无 key 用最近结构。"""
+    structure = (_structure_by_key(state, key) if key
+                 else _structure_or_400(state))
+    if key and structure is None:
         raise HTTPException(status_code=409, detail=STRUCTURE_CHANGED_DETAIL)
     headers = _structure_cache_headers(structure, key)
     if want_gzip:
@@ -964,8 +985,13 @@ def _topology_response(state: Dict[str, Any], key: str,
 def _interactions_response(state: Dict[str, Any], name: str,
                            idx: int) -> Response:
     """该对 payload（h5 与结构不一致 → 400 含 errors 列表）。"""
-    structure = _structure_or_400(state)
-    interaction = _pair_interaction(state, name, idx)
+    h5_path, interaction = _find_interaction(_source(state)[1], name)
+    if not 0 <= idx < interaction.n_pairs:
+        raise HTTPException(status_code=404,
+                            detail=f"pair index out of range: {idx}")
+    structure = _structure_for(state, h5_path)
+    if structure is None:
+        raise HTTPException(status_code=400, detail=STRUCTURE_NOT_SELECTED)
     failure = _alignment_failure(structure, interaction)
     if failure:
         return failure
@@ -1064,6 +1090,44 @@ def _batch_key(path: str) -> str:
     return str(Path(path).expanduser().resolve())
 
 
+def _h5_source(state: Dict[str, Any], h5_path: str) -> str:
+    """h5 所属批次键：扫描 batch_items；找不到时回退到其父目录。"""
+    target = os.path.realpath(os.path.abspath(h5_path))
+    for source in state.get("sources") or []:
+        key = source["path"]
+        for entry in state.get("batch_items", {}).get(key, []):
+            if os.path.realpath(os.path.abspath(entry[1])) == target:
+                return key
+    return _batch_key(os.path.dirname(os.path.abspath(h5_path)))
+
+
+def _structure_for(state: Dict[str, Any],
+                   h5_path: str) -> Optional[Dict[str, Any]]:
+    """该 h5 所属批次的结构；单批次会话回退到全局最近结构（旧行为）。"""
+    if not h5_path:
+        return None
+    found = (state.get("structures") or {}).get(_h5_source(state, h5_path))
+    if found is not None:
+        return found
+    if len(state.get("sources") or []) == 1:
+        return state.get("structure")
+    return None
+
+
+def _structure_by_key(state: Dict[str, Any],
+                      key: str) -> Optional[Dict[str, Any]]:
+    """跨所有批次按指纹查找结构（旧 URL 无 key 时由调用方用全局）。"""
+    if not key:
+        return None
+    for structure in (state.get("structures") or {}).values():
+        if structure.get("key") == key:
+            return structure
+    legacy = state.get("structure")
+    if legacy is not None and legacy.get("key") == key:
+        return legacy
+    return None
+
+
 def _add_batch(state: Dict[str, Any], path: str,
                items: List[Tuple[str, str, Interaction]]) -> None:
     """按路径追加/原位替换一个批次，并重建合并 items。"""
@@ -1086,6 +1150,7 @@ def _remove_batch(state: Dict[str, Any], path: str) -> RedirectResponse:
     if key not in state["batch_items"]:
         return _select_error(f"batch not loaded: {path}")
     del state["batch_items"][key]
+    (state.get("structures") or {}).pop(key, None)
     state["sources"] = [source for source in state["sources"]
                         if source["path"] != key]
     state["items"] = _merge_sources(state)
@@ -1097,6 +1162,7 @@ def _clear_batches(state: Dict[str, Any]) -> RedirectResponse:
     state["sources"] = []
     state["batch_items"] = {}
     state["items"] = []
+    state["structures"] = {}
     return RedirectResponse("/", status_code=303)
 
 
@@ -1474,7 +1540,7 @@ def _pair_payload(state: Dict[str, Any], name: str,
         raise HTTPException(status_code=404,
                             detail=f"pair index out of range: {idx}")
     data = pair_drilldown(it, idx)
-    structure = state.get("structure")
+    structure = _structure_for(state, h5_path)
     universe = structure["universe"] if structure else None
     run_meta = _pair_run_meta(h5_path)
     mismatch = bool(universe is not None) and (
@@ -1598,7 +1664,7 @@ def _auto_attempt(structure: Optional[Dict[str, Any]],
 def _structure_context(state: Dict[str, Any], interaction: Interaction,
                        idx: int, h5_path: str = "") -> Dict[str, Any]:
     """3D 视图上下文：结构状态 + existence 条 + 基团标签（pair/旧页共用）。"""
-    structure, run_meta = state.get("structure"), _pair_run_meta(h5_path)
+    structure, run_meta = _structure_for(state, h5_path), _pair_run_meta(h5_path)
     topology = structure["topology"] if structure else ""
     trajectory = structure["trajectory"] if structure else ""
     return {

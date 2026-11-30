@@ -761,7 +761,8 @@ class TestRealDataRegression:
         _select(client, REAL_CHARMM_DIR)
         page = client.get(f"/pair/{CHARMM_TYPE}/0", params={"view": "3d"})
         cfg = _config(page.text)
-        assert cfg["has_structure"] is True
+        # 新语义：charmm 批次此时还没有自己的结构，但 run/ 记录要求自动载入
+        assert cfg["has_structure"] is False
         assert cfg["auto_attempt"] is True
         assert cfg["run_meta"] is not None
         assert Path(cfg["run_meta"]["topology"]).name == (
