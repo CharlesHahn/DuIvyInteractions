@@ -66,10 +66,10 @@ DuIvyInteraction/
 │   ├── pipeline.py               # 编排：Reader→Identifier→Selection→Detector→h5
 │   ├── selection.py              # 用户基团选择与过滤（--select/--pairing 核心逻辑）
 │   ├── redundancy.py             # 疏水-芳香重叠标记（pi_overlap_flags + flags 常量）
-│   ├── DII.py                    # 命令行入口（dii run / dii export）
+│   ├── DII.py                    # 命令行入口（dii run / dii export / dii web）
 │   ├── utils/                    # （空，待实现）
-│   └── visualizers/              # （空，待实现）
-├── Tests/                        # 单元测试
+│   └── visualizers/              # Web 可视化纯函数层：data.py(聚合/矩阵/热点), figures.py(图表 JSON), structure.py(3D/拓扑导出), __init__.py
+├── Tests/                        # 单元测试（unittests/ 含 29 个 test_web_*.py Web 测试）
 │   ├── unittests/                # 单元测试用例（含 3 力场真实集成测试）
 │   ├── test_MD_case_amber/       # Amber 真实测试数据（KRAS-RBD D927，已追踪）
 │   ├── test_MD_case_gromos/      # GROMOS 真实测试数据（53A6 蛋白+6 配体，已追踪）
@@ -93,6 +93,10 @@ dii run -t md.tpr -f md.xtc -o out/ --ff amber     # 检测→h5（--ff 支持 a
 #   --select "segid A" "segid B" --pairing between  # 用户基团选择：只检跨 select 界面（可重复/多值）
 #   --mark-redundant                              # 标记与 π-π 重叠的疏水对-帧（只标记不删除）
 dii export -i out/salt_bridge.h5 -o out_export/   # 导出 xvg/xpm/csv + 概览（支持多 Interaction h5）
+
+# Web UI（0.2.0，需安装 [viz] 额外依赖）
+pip install "duivyinteractions[viz]"
+dii web --port 8888              # 可选 --host / --root / --token
 ```
 
 ```python
@@ -103,7 +107,7 @@ Pipeline(ff="amber").run("md.tpr", "md.xtc", "out/",
     select=["segid seg_0_RBD_pro", "segid seg_2_KRAS_pro"], pairing="between")
 ```
 
-## 当前代码状态（2026-11-14）
+## 当前代码状态（2026-11-30）
 
 - ✅ 阶段一：基团鉴定——**4 力场识别器**（amber / gromos / charmm / opls），
   跨力场受体语义统一（`WATER_RESIDUES` 类属性 + 结构判据，见 `doc/acceptor_identification_evidence.md`）
@@ -113,6 +117,7 @@ Pipeline(ff="amber").run("md.tpr", "md.xtc", "out/",
 - ✅ 阶段五：**用户基团选择与过滤**（`--select` / `--pairing`，CLI + Pipeline，见下）
 - ✅ 阶段六：**周期边界（PBC）处理**（2026-10-14，feature/pbc-handling）：全部 8 类相互作用 × `two_pass`/`per_frame` 按最小镜像（MIC）处理——距离 `calc_bonds(box)`、角度 `calc_angles(box)`、聚合坐标（电荷中心/环心）与投影偏移先 MIC 回绕；基类 `run_pass2` 统一模板 + 3 个钩子（`_build_indices_from_sparse`/`_init_metrics`/`_get_box`）消除 8 个 two_pass 的复制；`per_tuple` 未启用 PBC。设计见 `doc/pbc_design.md`
 - ✅ 阶段七：**疏水-芳香重叠标记**（TODO #2，2026-11-14，feature/redundancy-marking）：`--mark-redundant` 原子级 × 逐帧标记 `Interaction.flags["redundant_pi_stacking"]`，**只标记不删除**；只跑 hydrophobic 时自动补跑 pi_stacking；h5 可选 `flags/` 组（format 1.0 不变）+ CSV `avg_redundant_pi_stacking` 列；写回原子替换；per_tuple 不支持。设计见 `doc/redundancy_marking_design.md`
+- ✅ 阶段八：**Web 可视化（v0.1.0→0.2.0）**：FastAPI + Jinja2 + 原生 JS + Mol\* 5.13.1（随包分发，无 CDN/Node 构建链）；页面（总览 / 类型 / 单对 / 残基热点 / run）；3D 表达（残基级棍棒 + 基团中心连线 + π-堆积 P/T 分色）；页内路由（pjax + 常驻 3D 坞，同一结构内切 pair 不重载轨迹）；h5 `run/` 溯源在类型页展示；文档站点（ReadTheDocs，`docs/` 中文 / `docs_en/` 英文）
 - ✅ 真实测试案例：**3 力场**（Amber KRAS-RBD / GROMOS 53A6 / CHARMM36 SMO-BST，8 类相互作用全覆盖）
 
 **H 键受体误判修复（2026-09-30，A1）**：剔除带 H 的非受体 N 类型（普通酰胺/铵/带 H 吡咯/胍基），
@@ -140,7 +145,7 @@ per_frame 基线一致：67 对/749 对-帧（per_frame 2351 对 vs two_pass 236
 候选策略；2026-11-16 裁决移除 per_frame 的同残基聚合——疏水是原子级相互作用，不允许
 同残基去重）。设计见 `doc/redundancy_marking_design.md`。
 
-**未实现**（详见 `doc/TODO.md`）：可视化、`utils/output.py`、基团识别结果逐个人工核对
+**未实现**（详见 `doc/TODO.md`）：`utils/output.py`、基团识别结果逐个人工核对
 （自动核查工具已建，4 力场完成核查，见 `doc/group_identification_review.md`）、
 长轨迹 PerFrame 内存优化等。
 
@@ -149,10 +154,22 @@ per_frame 基线一致：67 对/749 对-帧（per_frame 2351 对 vs two_pass 236
 - **策略一（per_tuple）不跑**：`Tests/unittests/test_*.py`（**无策略后缀** = per_tuple 策略）处于"**可能被舍弃**"状态。跑测试时**跳过**策略一，只跑策略二（`*_per_frame.py`）与策略三（`*_two_pass.py`）。
 - 跑"全量测试"用**显式文件列表**（剔除无后缀的 `test_<type>.py`），不要 `pytest Tests/unittests/` 无差别跑。
 - per_tuple 与 per_frame/two_pass 共用同一基团集合（Group 由同一 Identifier 产出），基团修复后只需同步 per_frame/two_pass 的断言基线。
+- **Web 测试**：显式文件列表为 `Tests/unittests/test_web_*.py`（29 个）+ `test_residue_hotspots.py` + `test_h5_run_meta.py`。
+- **Web 测试环境**：用 `/home/hanyl/.micromamba/envs/mamba/bin/python -m pytest`（该环境有 pytest / MDAnalysis 2.10 / 可读 tpr）；DIP 环境没有 pytest。
+- Web 测试是纯服务端 + 静态断言（无浏览器），不要新增需要浏览器的测试。
 
 ## 常用命令
 
 ```bash
 # tpr dump（⚠️ 必须用 DIP 环境的 gmx，MDsoftware 的 gmx 跑不起来）
 /home/hanyl/.micromamba/envs/DIP/bin/gmx dump -s <md.tpr> > dump.txt 2> dump.log
+
+# 启动 Web UI（默认 127.0.0.1:8888，端口占用顺延，自动打开浏览器）
+dii web --port 8888
+
+# 全量 Web 测试（纯服务端 + 静态断言，无浏览器）
+/home/hanyl/.micromamba/envs/mamba/bin/python -m pytest \
+    Tests/unittests/test_web_*.py \
+    Tests/unittests/test_residue_hotspots.py \
+    Tests/unittests/test_h5_run_meta.py
 ```

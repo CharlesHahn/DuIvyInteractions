@@ -74,7 +74,7 @@ interaction_<i>/
     ├── group_type/         # group type ("aromatic_ring", "H_donor", ..., UTF-8 string)
     ├── molecule/           # name of the molecule it belongs to (UTF-8 string)
     ├── residue_name/       # residue name (UTF-8 string)
-    ├── residue_id/         # residue ID (int64)
+    ├── residue_id/         # global residue index (int64, 0-based; contiguous in topology residue order; the tpr resid is not stored separately)
     ├── metadata_json/      # JSON string of group metadata (ensure_ascii=False + numpy fallback)
     └── atoms/              # atom data (flattened storage, one record per atom)
         ├── pair_index          # (n_atoms,) the pair this atom belongs to

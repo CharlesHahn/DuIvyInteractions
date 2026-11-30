@@ -17,7 +17,7 @@ Key features of the current version (package version 0.2.0, `pyproject.toml`):
 - **Web UI**: `dii web` opens a local browser interface for h5 results — multiple data sources, type overview, pairs × frames matrix, frame inspector, aggregate table/CSV, residue hotspots, and a Mol\*-based 3D view for one pair (residue-level sticks + group-center lines). The `/run` form can also launch a background `dii run`, follow its live log, and cancel it. It listens on `127.0.0.1` by default and provides no file upload. See [Web Interface Guide](web.md).
 - **Real test cases (3 force fields)**: the repository bundles 3 sets of real GROMACS data — Amber KRAS-RBD D927 (116,383 atoms, contains GNP/Mg²⁺), GROMOS 53A6 (130-residue protein + 6 ligands), CHARMM36 SMO-BST — with `Tests/unittests/` integration tests covering all 8 interaction types; OPLS-AA group identification is validated by unit tests (no real trajectory data bundled yet).
 
-Reliability notes (code state as of 2026-10-09):
+Reliability notes (current code state, 2026-11-30):
 
 - **H-bond acceptor determination (fix A1)**: across force fields, non-acceptor N types bearing H (ordinary amides, ammonium, H-bearing pyrrole, guanidinium) are excluded, while Pro N, His H-free pyridine N, neutral amines, and nucleic-acid amino N are retained; per-item evidence is in `doc/acceptor_identification_evidence.md`.
 - **Cross-force-field water exclusion**: water-residue names are governed uniformly by the `GroupIdentifier.WATER_RESIDUES` class attribute (Amber `{SOL,HOH,WAT}`, GROMOS `{SOL}`, CHARMM `{TIP3,HOH,SOL,WAT}`, OPLS `{HOH,HO4,HO5,SOL,WAT}`), so water-bridge and metal-coordination detection exclude water correctly.

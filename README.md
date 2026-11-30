@@ -33,6 +33,7 @@
 - h5py >= 3.0
 - DuIvyTools >= 0.6.0
 - GROMACS（`gmx dump`，用于文本格式 tpr 解析）
+- Web UI 可选依赖（`[viz]`）：FastAPI >= 0.100、Uvicorn >= 0.20、Jinja2 >= 3.0、httpx >= 0.24
 
 ## 安装
 
@@ -42,20 +43,31 @@ pip install duivyinteractions
 
 ## 项目状态
 
-基团鉴定、相互作用检测、HDF5 结果存储、xvg/xpm/CSV 导出、Pipeline 编排和 DII 命令行工具均已完成。详见 `doc/` 目录下的设计文档。
+- **基团鉴定**：4 个力场识别器（amber / gromos / charmm / opls）
+- **相互作用检测**：8 类相互作用；现行策略 `two_pass`（默认）/ `per_frame`，支持 PBC（MIC）、`--select/--pairing` 与 `--mark-redundant`
+- **结果输出**：HDF5（format 1.0，含可选 `flags/` 标记组与顶层 `run/` 溯源组）、xvg / xpm / CSV 导出
+- **Web UI（0.2.0）**：浏览、单对 3D、残基热点，并可从 Web 发起 `dii run`
+- **待定与限制**：`per_tuple` 策略处于待定状态（可能被舍弃）；GROMOS 配体不支持，详见 `docs/reference/limitations.md`
 
 ## 使用
 
 ```bash
-# 运行相互作用检测并保存 h5（--ff 必选，当前支持 amber）
+# 运行相互作用检测并保存 h5（--ff 必选，可选 amber/gromos/charmm/opls）
 dii run -t md.tpr -f md.xtc -o out/ --ff amber
 # 可选参数：
 #   --interactions hydrogen_bond,pi_stacking   只检测部分类型（默认 all=8类）
 #   --strategy two_pass|per_frame|per_tuple    检测策略（默认 two_pass）
 #   --mark-redundant                           标记与 π-π 重叠的疏水对-帧（只标记不删除）
 
+# 只检测两个 select 之间的界面（--select 可重复/多值，--pairing 取 between）
+dii run -t md.tpr -f md.xtc -o out/ --ff amber \
+    --select "segid seg_0_RBD_pro" "segid seg_2_KRAS_pro" --pairing between
+
 # 导出 h5 结果为 xvg/xpm/csv 并打印概览（支持多 Interaction h5）
 dii export -i out/salt_bridge.h5 -o out_export/
+
+# 启动 Web UI（可选 --host / --root / --token）
+dii web --port 8888
 ```
 
 支持的 8 种相互作用类型：氢键、π-π 堆积、盐桥、π-阳离子、卤键、疏水、金属配位、水桥。
@@ -74,10 +86,16 @@ pipeline.run("md.tpr", "md.xtc", "out/", interactions=None)  # None=全部8类
 
 ```bash
 pip install "duivyinteractions[viz]"
-dii web
+dii web --port 8888          # 可选 --host / --root / --token
 ```
 
 启动本地 Web 界面（默认 `127.0.0.1:8888`，端口占用时顺延，自动打开浏览器）：用 `+ load` 载入 h5 文件或输出目录，即可查看类型总览、pairs × frames 矩阵、逐帧明细、残基热点与单对 3D 结构；也可从 `+ run` 在后台发起 `dii run`。默认只监听本机、不提供文件上传。详见 `docs/guide/web.md`。
+
+## 文档
+
+- 在线文档：https://duivyinteractions.readthedocs.io/
+- 中文源：`docs/`；English：`docs_en/`
+- 历史设计文档与论证归档：`doc/`（用于溯源，不作为当前行为规范）
 
 ---
 
@@ -116,6 +134,7 @@ Force-field atom types (e.g., GAFF `ca` = aromatic carbon, `na` = pyrrole nitrog
 - h5py >= 3.0
 - DuIvyTools >= 0.6.0
 - GROMACS (`gmx dump`, for text-format tpr parsing)
+- Optional Web UI dependencies (`[viz]`): FastAPI >= 0.100, Uvicorn >= 0.20, Jinja2 >= 3.0, httpx >= 0.24
 
 ## Installation
 
@@ -125,20 +144,31 @@ pip install duivyinteractions
 
 ## Project Status
 
-Group identification, interaction detection, HDF5 result storage, xvg/xpm/CSV export, Pipeline orchestration, and the DII command-line tool are all complete. See the `doc/` directory for design documents.
+- **Group identification**: 4 force-field identifiers (amber / gromos / charmm / opls)
+- **Interaction detection**: 8 interaction types; current strategies `two_pass` (default) / `per_frame`, with PBC (MIC), `--select/--pairing`, and `--mark-redundant`
+- **Output**: HDF5 (format 1.0, with an optional `flags/` group and a top-level `run/` provenance group), xvg / xpm / CSV export
+- **Web UI (0.2.0)**: browsing, per-pair 3D, residue hotspots, and launching `dii run` from the browser
+- **Pending and limitations**: the `per_tuple` strategy is pending (may be dropped); GROMOS ligands are unsupported; see `docs_en/reference/limitations.md`
 
 ## Usage
 
 ```bash
-# run interaction detection and save h5 (--ff required, currently supports amber)
+# run interaction detection and save h5 (--ff required: amber/gromos/charmm/opls)
 dii run -t md.tpr -f md.xtc -o out/ --ff amber
 # optional arguments:
 #   --interactions hydrogen_bond,pi_stacking    detect only selected types (default all=8)
 #   --strategy two_pass|per_frame|per_tuple     detection strategy (default two_pass)
 #   --mark-redundant                           mark hydrophobic pair-frames overlapping π-π (mark only, not remove)
 
+# detect only the interface between two selects (--select repeatable/multi-value; --pairing between)
+dii run -t md.tpr -f md.xtc -o out/ --ff amber \
+    --select "segid seg_0_RBD_pro" "segid seg_2_KRAS_pro" --pairing between
+
 # export h5 results to xvg/xpm/csv and print overview (supports multi-Interaction h5)
 dii export -i out/salt_bridge.h5 -o out_export/
+
+# launch the Web UI (optional --host / --root / --token)
+dii web --port 8888
 ```
 
 The 8 supported interaction types: hydrogen bond, π-π stacking, salt bridge, π-cation, halogen bond, hydrophobic, metal coordination, water bridge.
@@ -157,7 +187,13 @@ pipeline.run("md.tpr", "md.xtc", "out/", interactions=None)  # None = all 8 type
 
 ```bash
 pip install "duivyinteractions[viz]"
-dii web
+dii web --port 8888          # optional --host / --root / --token
 ```
 
 Starts the local Web UI (default `127.0.0.1:8888`, port advances if occupied, opens the browser): use `+ load` to open h5 files or an output directory and inspect the type overview, pairs × frames matrix, per-frame details, residue hotspots, and per-pair 3D structures; `+ run` can launch `dii run` in the background. It listens on loopback by default and provides no file uploads. See `docs_en/guide/web.md`.
+
+## Documentation
+
+- Online documentation: https://duivyinteractions.readthedocs.io/
+- Chinese source: `docs/`; English: `docs_en/`
+- Historical design documents and rationale archive: `doc/` (for provenance, not the current behavioral specification)

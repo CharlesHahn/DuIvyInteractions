@@ -260,6 +260,7 @@ The group is optional: an older h5 without it reads exactly as before through `l
 - **Background water is not drawn**: only groups participating in the current interaction are shown; a bridging water in a water bridge is an interacting group and does appear;
 - **The matrix is delivered in full**: the matrix endpoint returns every filtered pair row (existence as RLE runs), so the first matrix request for a very large h5 can be slow; the aggregate table is paginated, but the matrix has no server-side row pagination;
 - **3D loading depends on server files**: topology/trajectory must be readable by the Web process and inside the root; auto-load requires a `run/` record and unchanged file sizes; the alignment check validates only the atom-index range, not atom order or chemical identity;
+- **3D first-load size**: entering the 3D view of any pair downloads the full topology (size grows with the number of atoms; the mmCIF for the Amber test system in this repository is 9.6 MB) and the trajectory file (43.7 MB for the same system); there is no cross-session persistent cache yet, so a page refresh downloads them again;
 - **Single-user, in-process state**: data sources, jobs, and the recent-job list are not persisted to a database; there is no isolation between users sharing one server;
 - **h5 data sources only**: the Web UI does not read xvg/xpm/csv directly and does not replace `dii export`.
 

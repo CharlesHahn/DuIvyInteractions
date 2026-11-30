@@ -73,7 +73,7 @@ interaction_<i>/
     ├── group_type/         # 基团类型（"aromatic_ring", "H_donor", ...，UTF-8 字符串）
     ├── molecule/           # 所属分子名（UTF-8 字符串）
     ├── residue_name/       # 残基名（UTF-8 字符串）
-    ├── residue_id/         # 残基号（int64）
+    ├── residue_id/         # 全局残基索引（int64，0 基；按拓扑残基顺序从 0 连续编号；tpr 的 resid 不单独存储）
     ├── metadata_json/      # 基团 metadata 的 JSON 字符串（ensure_ascii=False + numpy 兜底）
     └── atoms/              # 原子数据（平铺存储，每条记录一个原子）
         ├── pair_index          # (n_atoms,) 该原子所属 pair

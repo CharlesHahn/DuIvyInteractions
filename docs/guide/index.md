@@ -17,7 +17,7 @@ DuIvyInteractions 是一个基于 MD 拓扑力场参数的分子间相互作用�
 - **Web 交互界面**：`dii web` 在本地浏览器中浏览 h5 结果——多数据源、类型总览、pairs × frames 矩阵、逐帧检查、聚合表/CSV、残基热点，以及基于 Mol\* 的单对 3D 视图（残基级棍棒 + 基团中心连线）；也可从 `/run` 表单在后台发起 `dii run`，实时查看日志并取消任务。默认只监听 `127.0.0.1`，不提供文件上传。详见[Web 界面使用指南](web.md)。
 - **真实测试案例（3 力场）**：仓库自带 3 套真实 GROMACS 数据——Amber KRAS-RBD D927（116,383 原子，含 GNP/Mg²⁺）、GROMOS 53A6（130 残基蛋白 + 6 配体）、CHARMM36 SMO-BST——配套 `Tests/unittests/` 集成测试覆盖全部 8 类相互作用；OPLS-AA 的基团识别由单测验证（暂未配套真实轨迹数据）。
 
-可靠性说明（2026-10-09 代码状态）：
+可靠性说明（当前代码状态，2026-11-30）：
 
 - **H 键受体判定（A1 修复）**：跨力场剔除带 H 的非受体 N 类型（普通酰胺/铵/带 H 吡咯/胍基），保留 Pro N / His 无 H 吡啶 / 中性胺 / 核酸氨基；逐项证据见 `doc/acceptor_identification_evidence.md`。
 - **跨力场水排除**：水残基名由 `GroupIdentifier.WATER_RESIDUES` 类属性统一管理（Amber `{SOL,HOH,WAT}`、GROMOS `{SOL}`、CHARMM `{TIP3,HOH,SOL,WAT}`、OPLS `{HOH,HO4,HO5,SOL,WAT}`），水桥/金属配位检测据此正确排除水。
