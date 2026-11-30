@@ -44,3 +44,7 @@ ATOMIC_NUMBER_TO_ELEMENT = {
     111: "Rg", 112: "Cn", 113: "Nh", 114: "Fl", 115: "Mc",
     116: "Lv", 117: "Ts", 118: "Og",
 }
+
+
+# 运行日志文件名（dii run 的 stdout/stderr tee，以及 web 下载）
+RUN_LOG_FILENAME = "dii-run.log"

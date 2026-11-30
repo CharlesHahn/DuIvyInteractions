@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
+from ..core.constants import RUN_LOG_FILENAME
 from ..core.datas import Interaction
 from ..io.h5 import RunRecord, load_run_meta
 from ..visualizers import (
@@ -773,6 +774,18 @@ def _register_run_api(app: FastAPI, state: Dict[str, Any]) -> None:
     def download_run_log(job_id: str) -> Response:
         return _run_log_response(_job_or_404(state["jobs"], job_id))
 
+    @app.get("/download/run-log", response_model=None)
+    def download_run_log_path(path: str = "") -> Response:
+        try:
+            target = confine(state["jobs"].root, path)
+        except ValueError as error:
+            return JSONResponse({"detail": str(error)}, status_code=400)
+        log_path = target / RUN_LOG_FILENAME
+        if not log_path.is_file():
+            return JSONResponse({"detail": "run log not found"}, status_code=404)
+        return FileResponse(log_path, media_type="text/plain",
+                            filename=RUN_LOG_FILENAME)
+
 
 def _select_structure(state: Dict[str, Any], root: str, topology: str,
                       trajectory: str, type_name: str = "") -> Response:
@@ -1386,13 +1399,15 @@ def _render_type(request: Request, state: Dict[str, Any], name: str, search: str
     clamped = _clamp_occupancy(min_occupancy)
     table = _attach_display_cells(
         aggregate_table(it, search, sort_by, sort_dir, page, clamped))
+    meta = interaction_meta(it, h5_path)
     return TEMPLATES.TemplateResponse(request, "type.html", {
         "title": name, "type": name, "search": search,
         "min_occupancy": clamped,
         "sort_by": sort_by, "sort_dir": sort_dir,
         "n_pairs": it.n_pairs, "n_frames": it.n_frames,
         "frame": _clamp_frame(frame, it.n_frames),
-        "meta": interaction_meta(it, h5_path),
+        "meta": meta,
+        "has_run_log": _has_run_log(state, meta.get("run")),
         "stats": metric_stats(it), "string_stats": string_stats(it),
         "activity": frame_activity(it), "table": table,
         "rows_limit": ROWS_DEFAULT_LIMIT,
@@ -1871,8 +1886,25 @@ def _cancel_response(manager: JobManager, job_id: str) -> Response:
     return JSONResponse({"status": STATUS_CANCELLED})
 
 
+def _has_run_log(state: Dict[str, Any],
+                 run_info: Optional[Dict[str, Any]]) -> bool:
+    """run 记录输出目录下是否存在可下载的 dii-run.log（越界视为无）。"""
+    output = (run_info or {}).get("output") or ""
+    if not output:
+        return False
+    try:
+        target = confine(state["jobs"].root, output)
+    except ValueError:
+        return False
+    return (target / RUN_LOG_FILENAME).is_file()
+
+
 def _run_log_response(job: Job) -> Response:
-    """任务日志全文（text/plain 附件）。"""
+    """任务日志：优先下载 job 输出目录下的 dii-run.log，否则内存日志。"""
+    log_path = Path(job.output_dir) / RUN_LOG_FILENAME
+    if job.output_dir and log_path.is_file():
+        return FileResponse(log_path, media_type="text/plain",
+                            filename=RUN_LOG_FILENAME)
     body = "\n".join(job.lines())
     if body:
         body += "\n"

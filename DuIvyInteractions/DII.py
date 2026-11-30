@@ -5,7 +5,13 @@ import argparse
 import ipaddress
 import os
 import secrets
+import shlex
 import socket
+import sys
+from datetime import datetime
+
+from . import __version__
+from .core.constants import RUN_LOG_FILENAME
 
 import numpy as np
 
@@ -281,32 +287,102 @@ def _run_web(args: argparse.Namespace) -> None:
                 host=args.host, port=port, log_level="warning")
 
 
+
+
+class _Tee:
+    """同时写原流与日志文件的 stdout/stderr 替身。"""
+
+    def __init__(self, stream, log):
+        self._stream = stream
+        self._log = log
+
+    def write(self, data):
+        self._stream.write(data)
+        self._log.write(data)
+        return len(data)
+
+    def flush(self):
+        self._stream.flush()
+        self._log.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def _run_log_header(argv) -> str:
+    """一次 run 的日志头（追加模式，便于对照多次运行）。"""
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    return ("===== dii run " + stamp + " =====\n"
+            "command: " + shlex.join(argv) + "\n"
+            "cwd: " + os.getcwd() + "\n"
+            "dii: " + __version__ + "\n"
+            "-----\n")
+
+
+def _open_run_log(output: str, argv):
+    """打开并写入日志头；失败返回 None（不中断 run）。"""
+    path = os.path.join(output, RUN_LOG_FILENAME)
+    handle = None
+    try:
+        os.makedirs(output, exist_ok=True)
+        handle = open(path, "a", encoding="utf-8")
+        handle.write(_run_log_header(argv))
+        handle.flush()
+        return handle
+    except OSError as error:
+        if handle is not None:
+            handle.close()
+        print(f"warning: cannot write run log: {error}", file=sys.stderr)
+        return None
+
+
+def _run_pipeline(args) -> None:
+    """执行 run 子命令的检测（异常由调用方转成 SystemExit）。"""
+    from .pipeline import Pipeline, ALL_INTERACTIONS
+    if args.interactions.lower() == "all":
+        interactions = None
+    else:
+        interactions = [s.strip().lower() for s in args.interactions.split(",")]
+        if "all" in interactions:
+            raise SystemExit("'all' cannot be mixed with other types")
+        for name in interactions:
+            if name not in ALL_INTERACTIONS:
+                raise SystemExit(
+                    f"unknown interaction type: '{name}'. Available: {', '.join(ALL_INTERACTIONS)}")
+    selects = (sum(args.select, []) if args.select else None)
+    Pipeline(args.ff, args.strategy).run(
+        args.tpr, args.xtc, args.output, interactions,
+        select=selects, pairing=args.pairing,
+        mark_redundant=args.mark_redundant)
+
+
+def _run_detection(args) -> None:
+    """run 子命令入口：stdout/stderr tee 到 <output>/dii-run.log。"""
+    output = os.path.abspath(args.output)
+    handle = _open_run_log(output, sys.argv)
+    original = (sys.stdout, sys.stderr)
+    if handle is not None:
+        sys.stdout = _Tee(original[0], handle)
+        sys.stderr = _Tee(original[1], handle)
+    try:
+        _run_pipeline(args)
+    except ValueError as e:
+        if handle is not None:
+            handle.write(f"error: {e}\n")
+            handle.flush()
+        raise SystemExit(f"error: {e}")
+    finally:
+        sys.stdout, sys.stderr = original
+        if handle is not None:
+            handle.close()
+
+
 def main():
     """命令行入口。"""
     args = build_parser().parse_args()
 
     if args.command == "run":
-        from .pipeline import Pipeline, ALL_INTERACTIONS
-        if args.interactions.lower() == "all":
-            interactions = None
-        else:
-            interactions = [s.strip().lower() for s in args.interactions.split(",")]
-            if "all" in interactions:
-                raise SystemExit("'all' cannot be mixed with other types")
-            for name in interactions:
-                if name not in ALL_INTERACTIONS:
-                    raise SystemExit(
-                        f"unknown interaction type: '{name}'. Available: {', '.join(ALL_INTERACTIONS)}")
-        try:
-            # append+nargs='+' → [[sel, ...], ...] 拍平为 [sel, ...]
-            selects = (sum(args.select, []) if args.select else None)
-            Pipeline(args.ff, args.strategy).run(
-                args.tpr, args.xtc, args.output, interactions,
-                select=selects, pairing=args.pairing,
-                mark_redundant=args.mark_redundant)
-        except ValueError as e:
-            # 用户输入/选择歧义 → 友好报错（不暴露 traceback）
-            raise SystemExit(f"error: {e}")
+        _run_detection(args)
     elif args.command == "web":
         _run_web(args)
     elif args.command == "export":
