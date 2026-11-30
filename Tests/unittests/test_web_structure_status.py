@@ -74,7 +74,8 @@ class TestStatusEndpoint:
         assert data == {
             "has_structure": False, "version": 0, "key": "",
             "topology": "", "trajectory": "", "n_frames": 0,
-            "auto_attempt": False,
+            "auto_attempt": False, "record_topology": "",
+            "record_trajectory": "",
         }
         assert response.headers["cache-control"] == "no-store"
 
@@ -97,6 +98,19 @@ class TestStatusEndpoint:
     def test_dataset_b_with_structure_b_does_not_need_auto(self):
         client = _client(B_H5, CHARMM_TPR, CHARMM_XTC)
         assert _status(client).json()["auto_attempt"] is False
+
+    def test_status_includes_run_record_paths(self):
+        client = _client(A_H5)
+        data = _status(client).json()
+        assert data["record_topology"].endswith("md.tpr")
+        assert data["record_trajectory"].endswith("md1ns.xtc")
+        assert data["auto_attempt"] is True
+
+    def test_unknown_type_has_no_run_record(self):
+        client = _client(A_H5)
+        data = _status(client, "no_such_type").json()
+        assert data["record_topology"] == ""
+        assert data["record_trajectory"] == ""
 
     def test_unknown_type_is_not_404(self):
         client = _client(A_H5, AMBER_TPR, AMBER_XTC)
@@ -184,7 +198,7 @@ class TestFrontendStatus:
         assert "mergeStatus(pageConfig, status)" in body
         assert "decideAttach(merged)" in body
         assert 'console.warn("[dii] attach", {' in body
-        for field in ("page_version:", "server_version:", "auto:"):
+        for field in ("page_key:", "current_key:", "same:", "auto:"):
             assert field in body, field
 
     def test_status_helpers_exist(self):

@@ -933,9 +933,10 @@ def _structure_status(state: Dict[str, Any], name: str) -> Dict[str, Any]:
         except HTTPException:
             h5_path = None
     structure = _structure_for(state, h5_path) if h5_path else None
+    run_meta = _pair_run_meta(h5_path) if h5_path else None
     auto_attempt = False
     if h5_path:
-        auto_attempt = _auto_attempt(structure, _pair_run_meta(h5_path))
+        auto_attempt = _auto_attempt(structure, run_meta)
     return {
         "has_structure": structure is not None,
         "version": structure["version"] if structure else 0,
@@ -944,6 +945,9 @@ def _structure_status(state: Dict[str, Any], name: str) -> Dict[str, Any]:
         "trajectory": structure["trajectory"] if structure else "",
         "n_frames": structure["n_frames"] if structure else 0,
         "auto_attempt": auto_attempt,
+        "record_topology": run_meta.get("topology", "") if run_meta else "",
+        "record_trajectory": (run_meta.get("trajectory", "")
+                              if run_meta else ""),
     }
 
 

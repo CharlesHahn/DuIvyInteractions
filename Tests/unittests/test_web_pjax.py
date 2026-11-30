@@ -284,7 +284,7 @@ class TestPjaxDiagnostics:
     def test_attach_logs_structured_decision(self):
         attach = _function_body(_structure_js(), "attach")
         assert 'console.warn("[dii] attach", {' in attach
-        for field in ("page_version:", "server_version:", "auto:"):
+        for field in ("page_key:", "current_key:", "same:", "auto:"):
             assert field in attach, field
         body = _function_body(_structure_js(), "decideAttach")
         assert 'console.warn("[dii] dock attach", {' in body

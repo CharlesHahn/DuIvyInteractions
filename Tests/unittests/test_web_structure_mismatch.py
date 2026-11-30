@@ -201,7 +201,8 @@ def test_update_pair_refuses_mismatched_payload_before_layers():
     assert guard < body.index("if (!ready")
     assert guard < body.index("clearResidueLayers()")
     assert guard < body.index("buildResidueLayers()")
-    assert "switching…" in body
+    assert "structure mismatch: page " in body
+    assert "reloading" in body
 
 
 class TestSourcePanelSync:
@@ -235,3 +236,73 @@ class TestSourcePanelSync:
     def test_n_frames_is_defensive(self):
         body = _function_body("autoSwitchInPlace")
         assert "cfg.n_frames = payload.n_frames || cfg.n_frames;" in body
+
+class TestStatusTextStructure:
+    def test_status_text_reports_loaded_structure(self):
+        body = _function_body("statusText")
+        assert '"structure " + basename(currentStructure.topology)' in body
+        assert '"structure not loaded"' in body
+        assert "currentStructure.key" in body
+        assert "String(currentStructure.key).slice(0, 8)" in body
+        assert body.index("var loaded =") < body.index("if (failures)")
+
+    def test_status_text_keeps_existing_segments(self):
+        body = _function_body("statusText")
+        for token in ("frame ", "trajectory loaded", "runSourceLabel()",
+                      "focus: ", "interactionError", "warnings"):
+            assert token in body, token
+
+
+class TestMismatchDiagnostics:
+    def test_structure_key_has_key_and_same_prefers_it(self):
+        key_body = _function_body("structureKey")
+        assert "key:" in key_body
+        assert "structure_key" in key_body
+        same = _function_body("sameStructure")
+        key_guard = same.index("next.key && currentStructure.key")
+        version_guard = same.index("next.version && currentStructure.version")
+        assert key_guard < version_guard
+        assert "return next.key === currentStructure.key;" in same
+
+    def test_auto_failure_detaches_and_reports(self):
+        body = _function_body("decideAttach")
+        assert "autoSwitchInPlace().then" in body
+        catch = body.index(".catch(function (error) {")
+        assert catch > body.index("autoSwitchInPlace().then")
+        tail = body[catch:]
+        assert "detach();" in tail
+        assert "no structure for this dataset: " in tail
+        assert "select topology/trajectory" in tail
+
+    def test_no_structure_branch_is_visible(self):
+        body = _function_body("decideAttach")
+        assert "!config.has_structure || !config.structure_key" in body
+        assert "no structure for this dataset (" in body
+        assert "run record present" in body
+        assert "register" not in body.lower()
+
+    def test_update_pair_mismatch_shows_both_keys(self):
+        body = _function_body("updatePair")
+        assert "structure mismatch: page " in body
+        assert "shortKey(cfg.structure_key)" in body
+        assert "shortKey(currentStructure.key)" in body
+
+    def test_empty_selection_is_reported(self):
+        text = _source()
+        assert "var residueAtoms = 0;" in text
+        assert "residueAtoms += componentElementCount(result.component);" in text
+        assert "function reportEmptyResidues()" in text
+        body = _function_body("reportEmptyResidues")
+        assert "structure selections are empty" in body
+        assert "setStatus(" in body
+        assert "reportEmptyResidues();" in _function_body("updatePair")
+        assert "reportEmptyResidues();" in _function_body("afterLoad")
+
+    def test_attach_log_uses_keys(self):
+        body = _function_body("attach")
+        assert 'console.warn("[dii] attach", {' in body
+        for field in ("page_key:", "current_key:", "same:", "auto:"):
+            assert field in body, field
+        assert "page_version:" not in body
+        assert "server_version:" not in body
+

@@ -135,9 +135,10 @@
   var measurements = [];        /* 当前帧的虚线测量 [{selection, representation}] */
   var interactionError = "";    /* 最近一次 interactions 请求失败的服务端 detail */
   var residueRefs = [];         /* 当前 pair 的残基棍棒组件 ref（updatePair 整批替换） */
+  var residueAtoms = 0;         /* 最近一次残基棍棒构建覆盖的原子数 */
   var backgroundRefs = [];      /* 卡通/配体/离子背景组件 ref（updatePair 一并重建） */
   var mounted = false;          /* mount 幂等标记 */
-  var currentStructure = { version: "", topology: "", trajectory: "" };  /* 已载入结构指纹 */
+  var currentStructure = { key: "", version: "", topology: "", trajectory: "" };  /* 已载入结构指纹 */
   var focusPath = "";           /* 状态栏：focus: residues|residues-each|structure */
   var measureSeq = 0;
   var frameSeq = 0;             /* 已请求的换帧序号（滑块） */
@@ -289,6 +290,14 @@
     var residues = data && data.residues ? data.residues : [];
     if (residues.length) parts.push(residues.length + " groups");
     if (focusPath) parts.push("focus: " + focusPath);
+    var loaded = currentStructure && currentStructure.key
+      ? "structure " + basename(currentStructure.topology) +
+        " + " + basename(currentStructure.trajectory)
+      : "structure not loaded";
+    if (currentStructure && currentStructure.key) {
+      loaded += " [" + String(currentStructure.key).slice(0, 8) + "]";
+    }
+    parts.push(loaded);
     if (interactionError) {
       parts.push("interaction data: " + interactionError);
     }
@@ -452,8 +461,17 @@
         .then(function () { return buildLayers(); })
         .then(function () { return focusInitially(); })
         .then(function () { return selectFrame(frame); })
+        .then(function () { reportEmptyResidues(); })
         .then(function () { startPolling(); });
     });
+  }
+
+  /* 残基层全部为空时必须在状态栏可见（不要只留在 console） */
+  function reportEmptyResidues() {
+    var residues = data && data.residues ? data.residues : [];
+    if (!residues.length || residueAtoms > 0) return;
+    setStatus("structure selections are empty (wrong topology/trajectory?)",
+      true);
   }
 
   /* 轮询等待 Mol* 结构树出现（loadTrajectory resolve 与 hierarchy 更新之间存在竞态） */
@@ -666,6 +684,9 @@
   function buildLayer(expression, tag, label, params) {
     return buildScriptComponent(expression, tag, label)
       .then(function (result) {
+        if (result.component) {
+          residueAtoms += componentElementCount(result.component);
+        }
         trackResidueRef(tag, result);
         return addLayerRepresentation(result.component, params,
           tag + "-repr");
@@ -749,6 +770,7 @@
   /* 只重建 pair 相关的残基棍棒层；骨架/配体由 buildBackgroundLayers 单独重建 */
   function buildResidueLayers() {
     var residues = data && data.residues ? data.residues : [];
+    residueAtoms = 0;
     var chain = Promise.resolve();
     for (var i = 0; i < residues.length; i++) {
       chain = chain.then(residueStep(residues[i], i));
@@ -1202,7 +1224,9 @@
   function updatePair(payload) {
     var next = payload || {};
     if (next.structure_mismatch) {
-      setStatus("structure does not match this dataset; switching…", true);
+      setStatus("structure mismatch: page " +
+        shortKey(cfg.structure_key) + " vs current " +
+        shortKey(currentStructure.key) + " — reloading", true);
       return Promise.resolve();
     }
     if (!ready || !structureRef) {
@@ -1231,6 +1255,7 @@
       })
       .then(function () { return focusInitially(); })
       .then(function () { return selectFrame(clampFrame(target)); })
+      .then(function () { reportEmptyResidues(); })
       .then(function () {
         console.warn("[dii] pair updated in", Math.round(nowMs() - t0),
           "ms", {
@@ -1249,6 +1274,7 @@
 
   function structureKey(config) {
     return {
+      key: String(config && config.structure_key ? config.structure_key : ""),
       version: String(config && config.structure_version != null
         ? config.structure_version : ""),
       topology: String(config && config.topology ? config.topology : ""),
@@ -1256,9 +1282,17 @@
     };
   }
 
+  function shortKey(value) {
+    return String(value || "").slice(0, 8);
+  }
+
   function sameStructure(config) {
     var next = structureKey(config);
-    /* 服务端会话结构版本相同 ⇒ 结构必然未变（优先判据） */
+    /* 结构指纹相同 ⇔ 同一份拓扑/轨迹（服务端保证 key 唯一对应内容） */
+    if (next.key && currentStructure.key) {
+      return next.key === currentStructure.key;
+    }
+    /* 服务端会话结构版本相同 ⇒ 结构必然未变 */
     if (next.version && currentStructure.version) {
       return next.version === currentStructure.version;
     }
@@ -1313,8 +1347,9 @@
     return fetchStructureStatus(pageConfig.type).then(function (status) {
       var merged = mergeStatus(pageConfig, status);
       console.warn("[dii] attach", {
-        page_version: pageConfig.structure_version,
-        server_version: status ? status.version : null,
+        page_key: merged.structure_key || "",
+        current_key: currentStructure.key || "",
+        same: sameStructure(merged),
         auto: merged.auto_attempt
       });
       return decideAttach(merged);
@@ -1339,6 +1374,12 @@
       cfg = config;
       return autoSwitchInPlace().then(function () {
         return { attached: true, reloaded: true };
+      }).catch(function (error) {
+        detach();
+        setStatus("no structure for this dataset: " +
+          (error && error.message ? error.message : error) +
+          " — select topology/trajectory", true);
+        return { attached: false, reloaded: false };
       });
     }
     var same = !!viewer && ready && sameStructure(config);
@@ -1352,8 +1393,10 @@
       cfg = config;
       if (!config.has_structure || !config.structure_key) {
         detach();
-        setStatus("select topology and trajectory to load the structure",
-          false);
+        setStatus("no structure for this dataset (" +
+          String(config.type || "?") + (config.run_meta
+            ? ", run record present" : ", no run record") +
+          ") — 3D hidden", true);
         result = Promise.resolve({ attached: false, reloaded: false });
       } else if (same) {
         frame = clampFrame(frame);
