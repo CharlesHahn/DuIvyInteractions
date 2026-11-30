@@ -110,7 +110,7 @@ PAIR_VIEW_3D = "3d"
 PAIR_VIEWS = (PAIR_VIEW_CURVES, PAIR_VIEW_3D)
 PAIR_API_KEYS = ("pair_label", "idx", "n_pairs", "n_frames", "flags",
                  "existence", "pt_types", "groups", "summary", "figure",
-                 "topology")
+                 "topology", "structure_mismatch")
 # base.html / index.html 存在内联脚本且不在本次授权范围内，故允许 inline
 # script；若将来把内联脚本外置，可收紧为 script-src 'self'。
 SECURITY_HEADERS = {
@@ -783,7 +783,9 @@ def _install_structure(state: Dict[str, Any], top_path: Path,
     state["structure"] = structure
     return {"ok": True, "n_atoms": structure["n_atoms"],
             "n_frames": structure["n_frames"],
-            "has_box": structure["has_box"]}
+            "has_box": structure["has_box"],
+            "structure_key": structure["key"],
+            "structure_version": structure["version"]}
 
 
 def _structure_bad_request(error: ValueError) -> JSONResponse:
@@ -1432,17 +1434,24 @@ def _pair_payload(state: Dict[str, Any], name: str,
                             detail=f"pair index out of range: {idx}")
     data = pair_drilldown(it, idx)
     structure = state.get("structure")
+    universe = structure["universe"] if structure else None
+    run_meta = _pair_run_meta(h5_path)
+    mismatch = bool(universe is not None) and (
+        _auto_attempt(structure, run_meta)
+        or bool(alignment_errors(universe, it)))
     return {
         "pair_label": data["pair_label"], "idx": idx,
         "n_pairs": it.n_pairs, "n_frames": it.n_frames,
         "flags": sorted(it.flags),
         "existence": [int(value) for value in it.existence[idx]],
         "pt_types": _pair_pt_types(it, idx),
+        # 结构不匹配时禁用 chain/resi 选择器（indices 仍保留，避免拿错原子）
         "groups": interaction_expressions(
-            it, idx, structure["universe"] if structure else None)["residues"],
+            it, idx, None if mismatch else universe)["residues"],
         "summary": pair_summary(it, idx), "figure": fig_pair(data),
         "topology": _pair_topology(structure, it),
         "meta": data["groups"], "downsampled": data["downsampled"],
+        "structure_mismatch": mismatch,
         "structure_context": _structure_context(state, it, idx, h5_path),
     }
 
@@ -1463,6 +1472,7 @@ def _pair_page_context(state: Dict[str, Any], name: str, idx: int,
         "n_pairs": payload["n_pairs"], "n_frames": payload["n_frames"],
         "pair_label": payload["pair_label"], "meta": payload["meta"],
         "groups": payload["groups"],
+        "structure_mismatch": payload["structure_mismatch"],
         "summary": payload["summary"],
         "downsampled": payload["downsampled"],
         "flags": payload["flags"], "figure": payload["figure"],
@@ -1496,6 +1506,7 @@ def _pair_panels(state: Dict[str, Any], name: str,
             "pt_types": context["pt_types"],
             "n_frames": context["n_frames"],
             "pair_label": context["pair_label"],
+            "structure_mismatch": context["structure_mismatch"],
         },
     }
 

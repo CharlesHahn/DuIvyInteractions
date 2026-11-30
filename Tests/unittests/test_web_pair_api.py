@@ -23,7 +23,8 @@ D927_DIR = Path(__file__).resolve().parents[1] / "test_MD_case_amber"
 D927_TOPOLOGY = D927_DIR / "md.tpr"
 D927_TRAJECTORY = D927_DIR / "md1ns.xtc"
 PAIR_KEYS = {"pair_label", "idx", "n_pairs", "n_frames", "flags", "existence",
-             "pt_types", "groups", "summary", "figure", "topology"}
+             "pt_types", "groups", "summary", "figure", "topology",
+             "structure_mismatch"}
 GROUP_KEYS = {"label", "residue_selector", "is_water",
               "group_expression", "indices", "residue_indices", "atoms"}
 ATOM_KEYS = {"name", "global_idx"}

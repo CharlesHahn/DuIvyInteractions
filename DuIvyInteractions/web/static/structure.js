@@ -1201,6 +1201,10 @@
      均常驻不重建。payload = GET /api/pair/{type}/{idx} 的 JSON。 */
   function updatePair(payload) {
     var next = payload || {};
+    if (next.structure_mismatch) {
+      setStatus("structure does not match this dataset; switching…", true);
+      return Promise.resolve();
+    }
     if (!ready || !structureRef) {
       setStatus("3D viewer is not ready; pair not updated", true);
       return Promise.resolve();
@@ -1280,8 +1284,20 @@
   function attach(config) {
     var dock = document.getElementById("viewerDock");
     var slot = document.getElementById("structureDockSlot");
-    var same = !!viewer && ready && sameStructure(config);
     var hasViewer = !!viewer;
+    /* 该 h5 需要另一结构时不能复用当前 viewer（否则会拿错 universe 的原子）；
+       先原地自动切换，再按新结构重载轨迹与 pair 数据。无 viewer 时仍走 mount 的整页 auto。 */
+    if (hasViewer && config && config.auto_attempt && config[AUTO_URL_KEY]) {
+      if (dock && slot) {
+        if (dock.parentNode !== slot) slot.appendChild(dock);
+        dock.hidden = false;
+      }
+      cfg = config;
+      return autoSwitchInPlace().then(function () {
+        return { attached: true, reloaded: true };
+      });
+    }
+    var same = !!viewer && ready && sameStructure(config);
     var reloaded = false;
     var result;
     if (!dock || !slot) {
@@ -1625,6 +1641,78 @@
         true);
     }
     markAutoSkipped();
+  }
+
+  /* 原地 auto 切换后同步服务端渲染的 source 面板/输入/config，避免提交旧路径 */
+  function syncSourcePanel(topology, trajectory) {
+    var top = String(topology || "");
+    var traj = String(trajectory || "");
+    var topologyField = document.getElementById("topologyInput");
+    var trajectoryField = document.getElementById("trajectoryInput");
+    if (topologyField) topologyField.value = top;
+    if (trajectoryField) trajectoryField.value = traj;
+    var panel = document.querySelector("details.structure-source");
+    if (panel) {
+      var summary = panel.querySelector("summary");
+      if (summary) {
+        summary.textContent = "structure source · " + basename(top) +
+          " + " + basename(traj);
+      }
+    }
+    var configEl = document.getElementById("structureConfig");
+    if (configEl) {
+      var config;
+      try {
+        config = JSON.parse(configEl.textContent);
+      } catch (error) {
+        config = {};
+      }
+      config.topology = top;
+      config.trajectory = traj;
+      config.structure_key = cfg.structure_key;
+      config.structure_version = cfg.structure_version;
+      config.n_frames = cfg.n_frames;
+      config.auto_attempt = false;
+      configEl.textContent = JSON.stringify(config, null, 2);
+    }
+  }
+
+  /* 新页面要求另一结构：原地切换并重载轨迹，不整页刷新 */
+  function autoSwitchInPlace() {
+    setStatus(AUTO_LOADING_TEXT, false);
+    return fetch(cfg[AUTO_URL_KEY], {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: autoRequestBody()
+    }).then(function (response) {
+      if (!response.ok) {
+        return response.json().then(function (payload) {
+          autoFallback(response.status, payload);
+          throw new Error("auto structure failed: HTTP " + response.status);
+        }, function () {
+          autoFallback(response.status, null);
+          throw new Error("auto structure failed: HTTP " + response.status);
+        });
+      }
+      return response.json().then(function (payload) {
+        if (!payload || !payload.structure_key ||
+            payload.structure_version === undefined) {
+          /* 服务端未返回可复用字段：保守整页刷新 */
+          window.location.reload();
+          return null;
+        }
+        cfg.topology = payload.topology || cfg.topology;
+        cfg.trajectory = payload.trajectory || cfg.trajectory;
+        cfg.structure_key = payload.structure_key;
+        cfg.structure_version = payload.structure_version;
+        cfg.n_frames = payload.n_frames || cfg.n_frames;
+        cfg.auto_attempt = false;
+        syncSourcePanel(cfg.topology, cfg.trajectory);
+        return reloadStructure().then(function () {
+          return refreshPairData();
+        });
+      });
+    });
   }
 
   /* 200 后整页刷新：后端已写入结构状态，重载的页面直接进正常载入流程 */

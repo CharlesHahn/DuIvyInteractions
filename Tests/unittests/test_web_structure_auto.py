@@ -388,8 +388,10 @@ class TestSelectUnchanged:
                                data={"topology": str(pdb_pair[0]),
                                      "trajectory": str(pdb_pair[1])})
         assert response.status_code == 200
-        assert set(response.json()) == {"ok", "n_atoms", "n_frames",
-                                        "has_box"}
+        payload = response.json()
+        assert set(payload) == {"ok", "n_atoms", "n_frames", "has_box",
+                                "structure_key", "structure_version"}
+        assert re.fullmatch(r"[0-9a-f]{16}", payload["structure_key"])
 
     def test_select_empty_path_still_400(self, client):
         response = client.post("/api/structure/select",

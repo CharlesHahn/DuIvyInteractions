@@ -140,7 +140,7 @@ def test_panels_carries_same_pair_data():
                            "data"}
     data = panels["data"]
     assert set(data) == {"groups", "existence", "pt_types", "n_frames",
-                         "pair_label"}
+                         "pair_label", "structure_mismatch"}
     pair = client.get("/api/pair/hydrogen_bond/0").json()
     for key in ("groups", "existence", "pt_types", "n_frames", "pair_label"):
         assert data[key] == pair[key], key
