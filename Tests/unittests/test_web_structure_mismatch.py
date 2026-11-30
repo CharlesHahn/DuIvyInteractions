@@ -171,7 +171,10 @@ def _function_body(name: str) -> str:
 
 
 def test_attach_switches_in_place_when_auto_attempt():
-    body = _function_body("attach")
+    attach = _function_body("attach")
+    assert "fetchStructureStatus(" in attach
+    assert "decideAttach(" in attach
+    body = _function_body("decideAttach")
     assert "config.auto_attempt" in body
     assert "config[AUTO_URL_KEY]" in body
     assert "autoSwitchInPlace()" in body

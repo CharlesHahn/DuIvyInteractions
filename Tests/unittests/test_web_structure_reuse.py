@@ -92,7 +92,9 @@ def test_reload_path_clears_all_layers_then_reloads():
 
 
 def test_attach_reloads_only_when_structure_differs():
-    body = _function_body("attach")
+    attach = _function_body("attach")
+    assert "decideAttach(" in attach
+    body = _function_body("decideAttach")
     assert "sameStructure(config)" in body
     assert "reloadStructure()" in body
     guard = body.index("if (same)")

@@ -138,17 +138,17 @@ class TestStaticCacheControl:
     def test_home_page_not_marked_no_cache(self, client):
         response = client.get("/")
         assert response.status_code == 200
-        assert response.headers.get("cache-control") is None
+        assert response.headers.get("cache-control") == "no-store"
 
     def test_type_page_still_reachable(self, client):
         response = _type_page(client)
         assert response.status_code == 200
-        assert response.headers.get("cache-control") is None
+        assert response.headers.get("cache-control") == "no-store"
 
     def test_api_matrix_not_marked(self, client):
         response = client.get("/api/matrix/" + TYPE)
         assert response.status_code == 200
-        assert response.headers.get("cache-control") is None
+        assert response.headers.get("cache-control") == "no-store"
 
     def test_unknown_static_path_still_404(self, client):
         assert client.get("/static/missing-asset.js").status_code == 404

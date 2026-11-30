@@ -137,6 +137,7 @@ STATIC_CACHE_CONTROL = "no-cache"
 SESSION_CACHE_CONTROL = "no-store"
 # 结构指纹匹配时拓扑/轨迹是 immutable 内容：可长期进入浏览器私有缓存
 IMMUTABLE_CACHE_CONTROL = "private, max-age=31536000, immutable"
+STRUCTURE_CHANGED_DETAIL = "structure changed; reload the page"
 STRUCTURE_KEY_QUERY = "k"
 CACHE_CONTROL_HEADER = "Cache-Control"
 _AUTH_FAILURES: Dict[str, List[float]] = {}
@@ -222,6 +223,10 @@ def _install_security_headers(app: FastAPI) -> None:
         if request.url.path.startswith(STATIC_PREFIX):
             response.headers.setdefault(CACHE_CONTROL_HEADER,
                                         STATIC_CACHE_CONTROL)
+        else:
+            # HTML/API 默认不可复用：避免浏览器/bfcache 持有过期 structureConfig
+            response.headers.setdefault(CACHE_CONTROL_HEADER,
+                                        SESSION_CACHE_CONTROL)
         return response
 
 
@@ -723,9 +728,16 @@ def _register_structure_export(app: FastAPI, state: Dict[str, Any]) -> None:
     @app.get("/api/structure/trajectory", response_model=None)
     def api_structure_trajectory(k: str = "") -> Response:
         structure = _structure_or_400(state)
+        if key_is_stale(structure, k):
+            raise HTTPException(status_code=409,
+                                detail=STRUCTURE_CHANGED_DETAIL)
         return FileResponse(structure["trajectory"],
                             media_type="application/octet-stream",
                             headers=_structure_cache_headers(structure, k))
+
+    @app.get("/api/structure/status", response_model=None)
+    def api_structure_status(type: str = "") -> Response:
+        return JSONResponse(_structure_status(state, type))
 
 
 def _register_structure_interactions(app: FastAPI,
@@ -880,12 +892,39 @@ def _structure_or_400(state: Dict[str, Any]) -> Dict[str, Any]:
     return structure
 
 
+def key_is_stale(structure: Dict[str, Any], key: str) -> bool:
+    """请求携带的 key 与当前结构指纹不一致（旧 URL 无 k 不算 stale）。"""
+    return bool(key) and key != structure.get("key", "")
+
+
 def _structure_cache_headers(structure: Dict[str, Any],
                              key: str) -> Dict[str, str]:
     """结构级内容缓存头：请求 key 与当前结构指纹一致才 immutable。"""
     matched = bool(key) and key == structure.get("key", "")
     return {CACHE_CONTROL_HEADER:
             IMMUTABLE_CACHE_CONTROL if matched else SESSION_CACHE_CONTROL}
+
+
+def _structure_status(state: Dict[str, Any], name: str) -> Dict[str, Any]:
+    """服务端权威结构状态（不依赖页面快照）；type 缺失/未知不报错。"""
+    structure = state.get("structure")
+    auto_attempt = False
+    if structure is not None and name:
+        try:
+            h5_path, _ = _find_interaction(_source(state)[1], name)
+        except HTTPException:
+            h5_path = None
+        if h5_path:
+            auto_attempt = _auto_attempt(structure, _pair_run_meta(h5_path))
+    return {
+        "has_structure": structure is not None,
+        "version": structure["version"] if structure else 0,
+        "key": structure["key"] if structure else "",
+        "topology": structure["topology"] if structure else "",
+        "trajectory": structure["trajectory"] if structure else "",
+        "n_frames": structure["n_frames"] if structure else 0,
+        "auto_attempt": auto_attempt,
+    }
 
 
 def _locked_topology(structure: Dict[str, Any], want_gzip: bool) -> bytes:
@@ -910,6 +949,8 @@ def _topology_response(state: Dict[str, Any], key: str,
                        want_gzip: bool) -> Response:
     """结构级拓扑 mmCIF；gzip 客户端拿预压缩字节，其余拿原文。"""
     structure = _structure_or_400(state)
+    if key_is_stale(structure, key):
+        raise HTTPException(status_code=409, detail=STRUCTURE_CHANGED_DETAIL)
     headers = _structure_cache_headers(structure, key)
     if want_gzip:
         # Starlette 在 content-encoding 已设置时直接透传、不追加 Vary；

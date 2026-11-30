@@ -187,7 +187,10 @@ class TestStructureDockLifecycle:
         assert "if (mounted) return;" in _function_body(text, "mount")
 
     def test_attach_moves_dock_and_compares_structure_key(self):
-        body = _function_body(_structure_js(), "attach")
+        attach = _function_body(_structure_js(), "attach")
+        assert "fetchStructureStatus(" in attach
+        assert "decideAttach(" in attach
+        body = _function_body(_structure_js(), "decideAttach")
         assert "structureDockSlot" in body
         assert "sameStructure(config)" in body
         assert "reloadStructure()" in body
@@ -279,7 +282,11 @@ class TestPjaxDiagnostics:
         assert "DOMContentLoaded" in text
 
     def test_attach_logs_structured_decision(self):
-        body = _function_body(_structure_js(), "attach")
+        attach = _function_body(_structure_js(), "attach")
+        assert 'console.warn("[dii] attach", {' in attach
+        for field in ("page_version:", "server_version:", "auto:"):
+            assert field in attach, field
+        body = _function_body(_structure_js(), "decideAttach")
         assert 'console.warn("[dii] dock attach", {' in body
         for field in ("same: same", "ready: ready", "hasViewer: hasViewer",
                       "reloaded: reloaded", "from: currentStructure",

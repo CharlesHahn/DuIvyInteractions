@@ -225,6 +225,9 @@
 
   document.addEventListener("click", onDocumentClick);
   window.addEventListener("popstate", onPopState);
+  window.addEventListener("pageshow", function (event) {
+    if (event && event.persisted) navigate(currentUrl(), { push: false });
+  });
 
   /* 脚本位于 #pageScripts 之前，立即执行时可能还查不到容器；DOMContentLoaded 再补一次 */
   seedLoadedScripts();

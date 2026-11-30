@@ -126,11 +126,12 @@ class TestCacheHeaders:
         assert response.status_code == 200
         assert response.headers["cache-control"] == IMMUTABLE
 
-    def test_topology_no_store_with_wrong_key(self, client):
+    def test_topology_stale_key_is_rejected(self, client):
         response = client.get("/api/structure/topology",
                               params={"k": "deadbeefdeadbeef"})
-        assert response.status_code == 200
-        assert response.headers["cache-control"] == NO_STORE
+        assert response.status_code == 409
+        assert response.json()["detail"] == (
+            "structure changed; reload the page")
 
     def test_topology_no_store_without_key(self, client):
         response = client.get("/api/structure/topology")
@@ -163,11 +164,10 @@ class TestCacheHeaders:
             assert response.status_code == 200
             assert response.headers["cache-control"] == IMMUTABLE
 
-    def test_trajectory_no_store_with_wrong_key(self, client):
+    def test_trajectory_stale_key_is_rejected(self, client):
         with client.stream("GET", "/api/structure/trajectory",
                            params={"k": "0" * 16}) as response:
-            assert response.status_code == 200
-            assert response.headers["cache-control"] == NO_STORE
+            assert response.status_code == 409
 
     def test_trajectory_no_store_without_key(self, client):
         with client.stream("GET", "/api/structure/trajectory") as response:

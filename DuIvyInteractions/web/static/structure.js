@@ -1280,8 +1280,52 @@
     dock.hidden = false;
   }
 
-  /* 把坞搬进当前页槽位；结构相同只刷新帧条/帧号，不同才重载结构 */
+  /* ---------------- 结构权威状态（服务端） ---------------- */
+
+  function fetchStructureStatus(type) {
+    return fetch("/api/structure/status?type=" +
+      encodeURIComponent(type || "")).then(readJson);
+  }
+
+  /* 页面快照可能过期：服务端状态覆盖结构相关字段 */
+  function mergeStatus(pageConfig, status) {
+    var merged = {};
+    var source = pageConfig || {};
+    for (var key in source) {
+      if (Object.prototype.hasOwnProperty.call(source, key)) {
+        merged[key] = source[key];
+      }
+    }
+    if (!status) return merged;
+    merged.has_structure = !!status.has_structure;
+    merged.structure_version = status.version;
+    merged.structure_key = status.key;
+    merged.topology = status.topology;
+    merged.trajectory = status.trajectory;
+    merged.n_frames = status.n_frames;
+    merged.auto_attempt = !!status.auto_attempt;
+    return merged;
+  }
+
+  /* 先问服务端权威状态，再决定复用/自动切换/重载 */
   function attach(config) {
+    var pageConfig = config || {};
+    return fetchStructureStatus(pageConfig.type).then(function (status) {
+      var merged = mergeStatus(pageConfig, status);
+      console.warn("[dii] attach", {
+        page_version: pageConfig.structure_version,
+        server_version: status ? status.version : null,
+        auto: merged.auto_attempt
+      });
+      return decideAttach(merged);
+    }).catch(function (error) {
+      console.warn("[dii] structure status failed; using page config", error);
+      return decideAttach(pageConfig);
+    });
+  }
+
+  /* 把坞搬进当前页槽位；结构相同只刷新帧条/帧号，不同才重载结构 */
+  function decideAttach(config) {
     var dock = document.getElementById("viewerDock");
     var slot = document.getElementById("structureDockSlot");
     var hasViewer = !!viewer;
