@@ -510,6 +510,26 @@ class TestStructureScriptAuto:
         assert "searchParams.get(AUTO_TRIED_FLAG) === AUTO_SKIP_VALUE" in skip
         assert "autoSkipRequested()" in _function_body(text, "shouldAutoLoad")
 
+    def test_skip_flag_persists_per_type_in_session_storage(self):
+        """URL 的 auto=0 随 pjax 换页丢失；sessionStorage 按 type 记住。"""
+        text = _structure_js()
+        assert 'var AUTO_SKIP_STORAGE_PREFIX = "dii-auto-skip:"' in text
+        key_fn = _function_body(text, "autoSkipStorageKey")
+        assert "AUTO_SKIP_STORAGE_PREFIX" in key_fn
+        assert "cfg.type" in key_fn
+        assert "sessionStorage.setItem" in _function_body(text, "storageWrite")
+        assert "sessionStorage.getItem" in _function_body(text, "storageRead")
+        assert "storageWrite(" in _function_body(text, "markAutoSkipped")
+        assert "storageRead(" in _function_body(text, "autoSkipRequested")
+
+    def test_attach_auto_branch_respects_skip_flag(self):
+        """手动选择/auto 失败后，pjax 进入同一 type 不能再被 auto 覆盖。"""
+        body = _function_body(_structure_js(), "decideAttach")
+        assert "autoSkipRequested(config.type)" in body
+        start = body.index("var wantAuto")
+        end = body.index("if (hasViewer && wantAuto)")
+        assert "!autoSkipRequested(config.type)" in body[start:end]
+
     def test_auto_only_when_context_allows(self):
         text = _structure_js()
         body = _function_body(text, "shouldAutoLoad")
@@ -741,9 +761,9 @@ class TestTopologyFailureDetail:
         assert "throw new Error(detail" in body
 
     def test_topology_detail_reaches_status_bar(self):
-        """fetchTopologyText 的 rejection 走 loadScene → loadFailureText → 状态栏。"""
+        """fetchTopologyText 的 rejection 走 loadScene → notifyError（坞内状态栏 + 坞外 toast）。"""
         text = _structure_js()
-        assert "setStatus(loadFailureText(error), true)" in text
+        assert "notifyError(loadFailureText(error))" in text
         assert "fetchTopologyText()" in _function_body(text, "loadScene")
 
 

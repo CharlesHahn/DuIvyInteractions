@@ -38,6 +38,8 @@
   var AUTO_UNAVAILABLE_TEXT = "h5 recorded trajectory unavailable";
   var AUTO_CONFIRM_HINT = " — confirm the paths";
   var AUTO_FAILED_PREFIX = "auto structure failed: HTTP ";
+  /* 会话级跳过：手动选结构或 auto 失败后，本次会话不再对该 type 自动尝试 */
+  var AUTO_SKIP_STORAGE_PREFIX = "dii-auto-skip:";
   /* 会话版本号：结构每次重选都自增，URL 变则缓存键变（绕开浏览器/代理缓存） */
   var PICK_ENDPOINT = "/api/pick";
   var PICK_BODY = "mode=file&kind=structure";
@@ -75,6 +77,7 @@
   var STRUCTURE_WAIT_TIMEOUT_MS = 5000;
   var DIAGNOSTIC_HEAD_CHARS = 40;    /* 诊断信息里展示的拓扑开头字符数 */
   var FRAME_PARAM = "frame";        /* 地址栏帧号参数（视图之间贯通） */
+  var NOTIFY_HIDE_MS = 6000;        /* 坞外错误 toast 的自动隐藏时间 */
 
   var TAG_POLYMER = "dii-polymer";
   var TAG_LIGAND = "dii-ligand";
@@ -138,6 +141,8 @@
   var residueAtoms = 0;         /* 最近一次残基棍棒构建覆盖的原子数 */
   var backgroundRefs = [];      /* 卡通/配体/离子背景组件 ref（updatePair 一并重建） */
   var mounted = false;          /* mount 幂等标记 */
+  var initializing = false;     /* Viewer.create 进行中：mount 重入不得再建 */
+  var notifyTimer = null;       /* 坞外错误 toast 的隐藏定时器 */
   var currentStructure = { key: "", version: "", topology: "", trajectory: "" };  /* 已载入结构指纹 */
   var focusPath = "";           /* 状态栏：focus: residues|residues-each|structure */
   var measureSeq = 0;
@@ -152,6 +157,22 @@
     if (!statusEl) return;
     statusEl.textContent = text || "";
     statusEl.className = isError ? STATUS_ERROR_CLASS : STATUS_CLASS;
+  }
+
+  /* 坞隐藏后坞内状态栏不可见：错误同时冒泡到坞外的全局 #toast */
+  function notifyError(text) {
+    setStatus(text, true);
+    var toast = document.getElementById("toast");
+    if (!toast) return;
+    var message = String(text || "");
+    toast.textContent = message;
+    toast.classList.remove("hidden");
+    if (notifyTimer) clearTimeout(notifyTimer);
+    notifyTimer = setTimeout(function () {
+      notifyTimer = null;
+      /* 期间若被别的 toast 覆盖，不要把它一起隐藏 */
+      if (toast.textContent === message) toast.classList.add("hidden");
+    }, NOTIFY_HIDE_MS);
   }
 
   function noteFailure(label, error) {
@@ -422,7 +443,6 @@
   }
 
   function loadScene(reason) {
-    currentStructure = structureKey(cfg);
     console.warn("[dii] loadScene", reason, {
       topology: cfg.topology,
       trajectory: cfg.trajectory,
@@ -437,9 +457,24 @@
         trajectory = result;
         return afterLoad();
       })
+      .then(function () {
+        /* 整条链成功后才登记指纹：失败残留会让下次 attach 误判 same */
+        currentStructure = structureKey(cfg);
+        var hasError = failures > 0 || !!interactionError;
+        setStatus(statusText(), hasError);
+        reportEmptyResidues();
+      })
       .catch(function (error) {
-        setStatus(loadFailureText(error), true);
+        resetStructureState();
+        notifyError(loadFailureText(error));
       });
+  }
+
+  /* 载入失败：清掉指纹与场景引用，避免下次 attach 复用坏场景 */
+  function resetStructureState() {
+    currentStructure = {key: "", version: "", topology: "", trajectory: ""};
+    structureRef = null;
+    trajectory = null;
   }
 
   function loadFailureText(error) {
@@ -1224,10 +1259,12 @@
   function updatePair(payload) {
     var next = payload || {};
     if (next.structure_mismatch) {
+      /* 不再假装 reload：先清掉上一 pair 的棍棒/测量，只保留"未更新"的事实 */
+      var cleared = clearResidueLayers();
       setStatus("structure mismatch: page " +
         shortKey(cfg.structure_key) + " vs current " +
-        shortKey(currentStructure.key) + " — reloading", true);
-      return Promise.resolve();
+        shortKey(currentStructure.key) + " — 3D layer not updated", true);
+      return cleared.then(function () { return clearMeasurements(); });
     }
     if (!ready || !structureRef) {
       setStatus("3D viewer is not ready; pair not updated", true);
@@ -1288,6 +1325,11 @@
 
   function sameStructure(config) {
     var next = structureKey(config);
+    /* 载入失败会复位当前指纹：空指纹一律视为不同，强制重新载入 */
+    if (!currentStructure.key && !currentStructure.version &&
+        !currentStructure.topology && !currentStructure.trajectory) {
+      return false;
+    }
     /* 结构指纹相同 ⇔ 同一份拓扑/轨迹（服务端保证 key 唯一对应内容） */
     if (next.key && currentStructure.key) {
       return next.key === currentStructure.key;
@@ -1364,21 +1406,27 @@
     var dock = document.getElementById("viewerDock");
     var slot = document.getElementById("structureDockSlot");
     var hasViewer = !!viewer;
+    /* 用户已显式选过结构或 auto 失败过：本次会话不再让 auto 覆盖 */
+    var wantAuto = !!(config && config.auto_attempt &&
+      config[AUTO_URL_KEY] && !autoSkipRequested(config.type));
     /* 该 h5 需要另一结构时不能复用当前 viewer（否则会拿错 universe 的原子）；
        先原地自动切换，再按新结构重载轨迹与 pair 数据。无 viewer 时仍走 mount 的整页 auto。 */
-    if (hasViewer && config && config.auto_attempt && config[AUTO_URL_KEY]) {
+    if (hasViewer && wantAuto) {
       if (dock && slot) {
         if (dock.parentNode !== slot) slot.appendChild(dock);
-        dock.hidden = false;
+        /* 切换期间保持隐藏：否则会显示上一个数据集的分子/残基 */
+        dock.hidden = true;
       }
       cfg = config;
-      return autoSwitchInPlace().then(function () {
+      var switching = autoSwitchInPlace();
+      setStatus("switching structure for this dataset…", false);
+      return switching.then(function () {
         return { attached: true, reloaded: true };
       }).catch(function (error) {
         detach();
-        setStatus("no structure for this dataset: " +
+        notifyError("no structure for this dataset: " +
           (error && error.message ? error.message : error) +
-          " — select topology/trajectory", true);
+          " — select topology/trajectory");
         return { attached: false, reloaded: false };
       });
     }
@@ -1391,25 +1439,26 @@
       if (dock.parentNode !== slot) slot.appendChild(dock);
       dock.hidden = false;
       cfg = config;
-      if (!config.has_structure || !config.structure_key) {
+      if (!hasViewer && (wantAuto || config.has_structure)) {
+        /* 无 viewer：交给 mount 建 viewer 或走整页 auto（mount 允许 viewer 缺失时重入） */
+        reloaded = true;
+        mount();
+        resizeViewer();
+        result = Promise.resolve({ attached: true, reloaded: true });
+      } else if (!config.has_structure || !config.structure_key) {
         detach();
-        setStatus("no structure for this dataset (" +
+        notifyError("no structure for this dataset (" +
           String(config.type || "?") + (config.run_meta
             ? ", run record present" : ", no run record") +
-          ") — 3D hidden", true);
+          ") — 3D hidden");
         result = Promise.resolve({ attached: false, reloaded: false });
       } else if (same) {
-        frame = clampFrame(frame);
+        frame = clampFrame(config.frame || frame);
         renderExistence(cfg.existence || [], cfg.pt_types || []);
         updateFrameRange();
         renderTypeLegend(cfg.pt_types || []);
         resizeViewer();
         result = Promise.resolve({ attached: true, reloaded: false });
-      } else if (!hasViewer) {
-        reloaded = true;
-        mount();
-        resizeViewer();
-        result = Promise.resolve({ attached: true, reloaded: true });
       } else if (!ready) {
         result = Promise.resolve({ attached: true, reloaded: false });
       } else {
@@ -1672,17 +1721,44 @@
 
   /* ---------------- 自动载入 h5 记录的拓扑/轨迹 ---------------- */
 
-  /* auto=0 表示本次会话已尝试过（失败后写入地址栏，刷新不再反复请求） */
+  /* auto=0 表示本次会话已尝试过（失败/手动选择后写入，刷新与 pjax 都不再反复请求） */
   function shouldAutoLoad() {
     return !!cfg.auto_attempt && !!cfg[AUTO_URL_KEY] && !autoSkipRequested();
   }
 
-  function autoSkipRequested() {
+  /* 跳过标记按 type 记：URL 随 pjax 换页丢失，sessionStorage 里仍记得住 */
+  function autoSkipStorageKey(typeName) {
+    var name = typeName !== undefined ? typeName : cfg.type;
+    return AUTO_SKIP_STORAGE_PREFIX + String(name || "");
+  }
+
+  function storageRead(key) {
+    try {
+      return window.sessionStorage
+        ? window.sessionStorage.getItem(key) : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function storageWrite(key, value) {
+    try {
+      if (window.sessionStorage) window.sessionStorage.setItem(key, value);
+    } catch (error) {
+      /* 隐私模式/禁用 storage：URL 标志仍生效 */
+    }
+  }
+
+  function autoSkipRequested(typeName) {
     var url = new URL(window.location.href);
-    return url.searchParams.get(AUTO_TRIED_FLAG) === AUTO_SKIP_VALUE;
+    if (url.searchParams.get(AUTO_TRIED_FLAG) === AUTO_SKIP_VALUE) {
+      return true;
+    }
+    return storageRead(autoSkipStorageKey(typeName)) === AUTO_SKIP_VALUE;
   }
 
   function markAutoSkipped() {
+    storageWrite(autoSkipStorageKey(), AUTO_SKIP_VALUE);
     if (!window.history || typeof window.history.replaceState !== "function") {
       return;
     }
@@ -1724,40 +1800,6 @@
     markAutoSkipped();
   }
 
-  /* 原地 auto 切换后同步服务端渲染的 source 面板/输入/config，避免提交旧路径 */
-  function syncSourcePanel(topology, trajectory) {
-    var top = String(topology || "");
-    var traj = String(trajectory || "");
-    var topologyField = document.getElementById("topologyInput");
-    var trajectoryField = document.getElementById("trajectoryInput");
-    if (topologyField) topologyField.value = top;
-    if (trajectoryField) trajectoryField.value = traj;
-    var panel = document.querySelector("details.structure-source");
-    if (panel) {
-      var summary = panel.querySelector("summary");
-      if (summary) {
-        summary.textContent = "structure source · " + basename(top) +
-          " + " + basename(traj);
-      }
-    }
-    var configEl = document.getElementById("structureConfig");
-    if (configEl) {
-      var config;
-      try {
-        config = JSON.parse(configEl.textContent);
-      } catch (error) {
-        config = {};
-      }
-      config.topology = top;
-      config.trajectory = traj;
-      config.structure_key = cfg.structure_key;
-      config.structure_version = cfg.structure_version;
-      config.n_frames = cfg.n_frames;
-      config.auto_attempt = false;
-      configEl.textContent = JSON.stringify(config, null, 2);
-    }
-  }
-
   /* 新页面要求另一结构：原地切换并重载轨迹，不整页刷新 */
   function autoSwitchInPlace() {
     setStatus(AUTO_LOADING_TEXT, false);
@@ -1788,7 +1830,6 @@
         cfg.structure_version = payload.structure_version;
         cfg.n_frames = payload.n_frames || cfg.n_frames;
         cfg.auto_attempt = false;
-        syncSourcePanel(cfg.topology, cfg.trajectory);
         /* 跨结构不走原地：Mol* loadTrajectory 会保留旧 model，必须整页重建 */
         window.location.reload();
         return null;
@@ -1819,15 +1860,20 @@
   }
 
   function initViewer() {
+    /* mount 允许在 viewer 缺失时重入：create 进行中不得再建第二个 viewer */
+    if (viewer || initializing) return;
     if (!window.molstar || !molstar.Viewer) {
       setStatus("Mol* viewer is not available", true);
       return;
     }
+    initializing = true;
     molstar.Viewer.create(host, VIEWER_OPTIONS).then(function (instance) {
+      initializing = false;
       viewer = instance;
       ready = true;
       return loadScene("mount");
     }).catch(function (error) {
+      initializing = false;
       setStatus("viewer init failed: " + error.message, true);
     });
   }
@@ -1852,7 +1898,7 @@
   /* ---------------- 挂载入口：幂等，外层可在切 pair 时复用同一 viewer ---------------- */
 
   function mount() {
-    if (mounted) return;
+    if (mounted && viewer) return;
     mounted = true;
     attachInitialDock();
     highlightFrame(frame);

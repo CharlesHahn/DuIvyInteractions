@@ -264,7 +264,7 @@ class TestTimeoutDiagnostics:
 
     def test_load_scene_surfaces_failure_text(self):
         body = _function("loadScene")
-        assert "setStatus(loadFailureText(error), true)" in body
+        assert "notifyError(loadFailureText(error))" in body
         assert "error.message" in _function("loadFailureText")
 
 

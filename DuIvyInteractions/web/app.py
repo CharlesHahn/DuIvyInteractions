@@ -5,6 +5,7 @@ import csv
 import io
 import math
 import os
+from collections import OrderedDict
 import secrets
 import threading
 import time
@@ -150,7 +151,9 @@ def create_app(token: str = "", browse_mode: str = "picker", root: str = "",
     """创建 FastAPI 应用（数据源状态 = 服务端内存，单用户）。"""
     manager = JobManager(root=root)
     state: Dict[str, Any] = {"sources": [], "batch_items": {}, "items": [],
-                             "structure": None, "structures": {},
+                             "structure": None,
+                             "structures": OrderedDict(),
+                             "structure_lock": threading.RLock(),
                              "structure_version": 0,
                              "browse_mode": browse_mode,
                              "jobs": manager}
@@ -790,27 +793,42 @@ def _select_structure(state: Dict[str, Any], root: str, topology: str,
     return JSONResponse(payload)
 
 
+def _structure_lock(state: Dict[str, Any]) -> "threading.RLock":
+    """结构注册表锁（单测直接构造 state 时惰性补锁）。"""
+    lock = state.get("structure_lock")
+    if lock is None:
+        lock = threading.RLock()
+        state["structure_lock"] = lock
+    return lock
+
+
 def _install_structure(state: Dict[str, Any], top_path: Path,
                        traj_path: Path, source: str = "") -> Dict[str, Any]:
     """打开结构并写入会话状态（source 非空时登记到该批次；版本号自增）。"""
-    universe = load_universe(str(top_path), str(traj_path))
-    structure = {
-        "topology": str(top_path), "trajectory": str(traj_path),
-        "key": structure_fingerprint(str(top_path), str(traj_path)),
-        "universe": universe, "n_atoms": int(universe.atoms.n_atoms),
-        "n_frames": len(universe.trajectory),
-        "has_box": universe.dimensions is not None,
-        "lock": threading.Lock(),
-    }
-    state["structure_version"] = int(state.get("structure_version", 0)) + 1
-    structure["version"] = state["structure_version"]
-    state["structure"] = structure
-    if source:
-        registry = state.setdefault("structures", {})
-        registry.pop(source, None)
-        registry[source] = structure
-        while len(registry) > STRUCTURE_REGISTRY_LIMIT:
-            del registry[next(iter(registry))]
+    fingerprint = structure_fingerprint(str(top_path), str(traj_path))
+    universe = load_universe(str(top_path), str(traj_path), fingerprint)
+    with _structure_lock(state):
+        sources = state.get("sources") or []
+        effective_source = source
+        if not effective_source and len(sources) == 1:
+            effective_source = sources[0]["path"]
+        structure = {
+            "topology": str(top_path), "trajectory": str(traj_path),
+            "key": fingerprint, "source": effective_source,
+            "universe": universe, "n_atoms": int(universe.atoms.n_atoms),
+            "n_frames": len(universe.trajectory),
+            "has_box": universe.dimensions is not None,
+            "lock": threading.Lock(),
+        }
+        state["structure_version"] = int(state.get("structure_version", 0)) + 1
+        structure["version"] = state["structure_version"]
+        state["structure"] = structure
+        if effective_source:
+            registry = state.setdefault("structures", OrderedDict())
+            registry.pop(effective_source, None)
+            registry[effective_source] = structure
+            while len(registry) > STRUCTURE_REGISTRY_LIMIT:
+                del registry[next(iter(registry))]
     return {"ok": True, "n_atoms": structure["n_atoms"],
             "n_frames": structure["n_frames"],
             "has_box": structure["has_box"],
@@ -911,11 +929,6 @@ def _structure_or_400(state: Dict[str, Any]) -> Dict[str, Any]:
     return structure
 
 
-def key_is_stale(structure: Dict[str, Any], key: str) -> bool:
-    """请求携带的 key 与当前结构指纹不一致（旧 URL 无 k 不算 stale）。"""
-    return bool(key) and key != structure.get("key", "")
-
-
 def _structure_cache_headers(structure: Dict[str, Any],
                              key: str) -> Dict[str, str]:
     """结构级内容缓存头：请求 key 与当前结构指纹一致才 immutable。"""
@@ -927,12 +940,16 @@ def _structure_cache_headers(structure: Dict[str, Any],
 def _structure_status(state: Dict[str, Any], name: str) -> Dict[str, Any]:
     """服务端权威结构状态（按 type 所属批次）；type 缺失/未知不报错。"""
     h5_path = None
+    structure = None
     if name:
         try:
             h5_path, _ = _find_interaction(_source(state)[1], name)
         except HTTPException:
             h5_path = None
-    structure = _structure_for(state, h5_path) if h5_path else None
+        if h5_path:
+            structure = _structure_for(state, h5_path)
+    else:
+        structure = state.get("structure")
     run_meta = _pair_run_meta(h5_path) if h5_path else None
     auto_attempt = False
     if h5_path:
@@ -959,10 +976,12 @@ def _locked_topology(structure: Dict[str, Any], want_gzip: bool) -> bytes:
                 else cached_cif(universe).encode("utf-8"))
 
 
-def _alignment_failure(structure: Dict[str, Any],
-                       interaction: Interaction) -> Optional[JSONResponse]:
-    """h5 与结构不一致时的 400 响应（一致为 None）。"""
-    errors = alignment_errors(structure["universe"], interaction)
+def _alignment_failure(structure: Dict[str, Any], interaction: Interaction,
+                       idx: Optional[int] = None) -> Optional[JSONResponse]:
+    """h5 与结构不一致时的 400 响应（一致为 None）；idx 给定时只查该 pair。"""
+    errors = (alignment_errors(structure["universe"], interaction, idx)
+              if idx is not None
+              else alignment_errors(structure["universe"], interaction))
     if not errors:
         return None
     return JSONResponse({"detail": errors[0], "errors": errors},
@@ -1107,29 +1126,45 @@ def _h5_source(state: Dict[str, Any], h5_path: str) -> str:
 
 def _structure_for(state: Dict[str, Any],
                    h5_path: str) -> Optional[Dict[str, Any]]:
-    """该 h5 所属批次的结构；单批次会话回退到全局最近结构（旧行为）。"""
+    """该 h5 所属批次的结构；legacy 全局结构仅在其来源属于该批次时可回退。"""
     if not h5_path:
         return None
-    found = (state.get("structures") or {}).get(_h5_source(state, h5_path))
-    if found is not None:
-        return found
-    if len(state.get("sources") or []) == 1:
-        return state.get("structure")
-    return None
+    with _structure_lock(state):
+        source_key = _h5_source(state, h5_path)
+        registry = state.get("structures") or {}
+        found = registry.get(source_key)
+        if found is not None:
+            if hasattr(registry, "move_to_end"):
+                registry.move_to_end(source_key)
+            return found
+        legacy = state.get("structure")
+        if legacy is None:
+            return None
+        legacy_source = str(legacy.get("source", ""))
+        if legacy_source:
+            return legacy if legacy_source == source_key else None
+        sources = state.get("sources") or []
+        if len(sources) == 1 and sources[0]["path"] == source_key:
+            return legacy
+        return None
 
 
 def _structure_by_key(state: Dict[str, Any],
                       key: str) -> Optional[Dict[str, Any]]:
-    """跨所有批次按指纹查找结构（旧 URL 无 key 时由调用方用全局）。"""
+    """跨所有批次按指纹查找结构；命中时更新 LRU 顺序。"""
     if not key:
         return None
-    for structure in (state.get("structures") or {}).values():
-        if structure.get("key") == key:
-            return structure
-    legacy = state.get("structure")
-    if legacy is not None and legacy.get("key") == key:
-        return legacy
-    return None
+    with _structure_lock(state):
+        registry = state.get("structures") or {}
+        for source, structure in list(registry.items()):
+            if structure.get("key") == key:
+                if hasattr(registry, "move_to_end"):
+                    registry.move_to_end(source)
+                return structure
+        legacy = state.get("structure")
+        if legacy is not None and legacy.get("key") == key:
+            return legacy
+        return None
 
 
 def _add_batch(state: Dict[str, Any], path: str,
@@ -1153,8 +1188,14 @@ def _remove_batch(state: Dict[str, Any], path: str) -> RedirectResponse:
     key = _batch_key(path)
     if key not in state["batch_items"]:
         return _select_error(f"batch not loaded: {path}")
-    del state["batch_items"][key]
-    (state.get("structures") or {}).pop(key, None)
+    with _structure_lock(state):
+        del state["batch_items"][key]
+        registry = state.get("structures") or {}
+        registry.pop(key, None)
+        legacy = state.get("structure")
+        if legacy is not None and legacy.get("source") == key:
+            values = list(registry.values())
+            state["structure"] = values[-1] if values else None
     state["sources"] = [source for source in state["sources"]
                         if source["path"] != key]
     state["items"] = _merge_sources(state)
@@ -1162,11 +1203,13 @@ def _remove_batch(state: Dict[str, Any], path: str) -> RedirectResponse:
 
 
 def _clear_batches(state: Dict[str, Any]) -> RedirectResponse:
-    """清空全部批次并跳回总览。"""
-    state["sources"] = []
-    state["batch_items"] = {}
-    state["items"] = []
-    state["structures"] = {}
+    """清空全部批次并跳回总览（结构 registry 与 legacy 一并释放）。"""
+    with _structure_lock(state):
+        state["sources"] = []
+        state["batch_items"] = {}
+        state["items"] = []
+        state["structures"] = OrderedDict()
+        state["structure"] = None
     return RedirectResponse("/", status_code=303)
 
 
@@ -1549,7 +1592,7 @@ def _pair_payload(state: Dict[str, Any], name: str,
     run_meta = _pair_run_meta(h5_path)
     mismatch = bool(universe is not None) and (
         _auto_attempt(structure, run_meta)
-        or bool(alignment_errors(universe, it)))
+        or bool(alignment_errors(universe, it, idx)))
     return {
         "pair_label": data["pair_label"], "idx": idx,
         "n_pairs": it.n_pairs, "n_frames": it.n_frames,
@@ -1618,6 +1661,7 @@ def _pair_panels(state: Dict[str, Any], name: str,
             "n_frames": context["n_frames"],
             "pair_label": context["pair_label"],
             "structure_mismatch": context["structure_mismatch"],
+            "figure": context["figure"],
         },
     }
 
@@ -1650,8 +1694,16 @@ def _structure_mismatch(structure: Optional[Dict[str, Any]],
         return False
     current = [structure.get(key, "") for key in ("topology", "trajectory")]
     recorded = [run_meta.get(key, "") for key in ("topology", "trajectory")]
-    return any(_canonical_path(a) != _canonical_path(b)
-               for a, b in zip(current, recorded))
+    if any(_canonical_path(a) != _canonical_path(b)
+           for a, b in zip(current, recorded)):
+        return True
+    current_key = str(structure.get("key", ""))
+    if not current_key:
+        return False
+    recorded_key = structure_fingerprint(recorded[0], recorded[1])
+    if not recorded_key:
+        return True
+    return current_key != recorded_key
 
 
 def _canonical_path(path: str) -> str:

@@ -47,6 +47,16 @@ def test_empty_fingerprint_guards_retained():
     assert "return !!viewer && ready;" in body
 
 
+def test_empty_current_fingerprint_is_never_same():
+    """载入失败会复位指纹：空指纹必须判为不同，强制重新载入。"""
+    body = _function_body("sameStructure")
+    assert "!currentStructure.key && !currentStructure.version" in body
+    reset_guard = body.index("!currentStructure.key && !currentStructure.version")
+    key_guard = body.index("next.key && currentStructure.key")
+    assert reset_guard < key_guard
+    assert "return false;" in body[reset_guard:key_guard]
+
+
 def test_load_scene_logs_reason_and_structure_fields():
     body = _function_body("loadScene")
     assert 'console.warn("[dii] loadScene", reason, {' in body
@@ -56,12 +66,24 @@ def test_load_scene_logs_reason_and_structure_fields():
     assert "setStatus(\"loading topology and trajectory…\", false)" in body
 
 
-def test_load_scene_records_current_structure_before_fetch():
+def test_load_scene_records_current_structure_only_after_success():
     body = _function_body("loadScene")
     assert "currentStructure = structureKey(cfg);" in body
     record = body.index("currentStructure = structureKey(cfg)")
-    fetch = body.index("fetchTopologyText()")
-    assert record < fetch
+    after = body.index("afterLoad()")
+    catch = body.index(".catch(function (error) {")
+    assert after < record < catch
+
+
+def test_load_scene_failure_resets_scene_state():
+    body = _function_body("loadScene")
+    assert "resetStructureState();" in body
+    assert "notifyError(loadFailureText(error))" in body
+    reset = _function_body("resetStructureState")
+    assert ('currentStructure = {key: "", version: "", topology: "", '
+            'trajectory: ""};') in reset
+    assert "structureRef = null;" in reset
+    assert "trajectory = null;" in reset
 
 
 def test_every_load_scene_call_has_reason():

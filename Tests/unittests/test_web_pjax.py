@@ -184,7 +184,20 @@ class TestStructureDockLifecycle:
         text = _structure_js()
         assert ("if (window.DiiStructure && "
                 "typeof window.DiiStructure.mount === \"function\")") in text
-        assert "if (mounted) return;" in _function_body(text, "mount")
+        assert "if (mounted && viewer) return;" in _function_body(text, "mount")
+
+    def test_mount_guard_allows_retry_without_viewer(self):
+        """viewer 缺失时 mount 允许重入；create 进行中不得再建第二个 viewer。"""
+        text = _structure_js()
+        body = _function_body(text, "mount")
+        assert "if (mounted && viewer) return;" in body
+        assert "mounted = true;" in body
+        init = _function_body(text, "initViewer")
+        assert "if (viewer || initializing) return;" in init
+        assert "initializing = true;" in init
+        decide = _function_body(text, "decideAttach")
+        assert "if (!hasViewer && (wantAuto || config.has_structure))" in decide
+        assert decide.index("!hasViewer") < decide.index("!config.has_structure")
 
     def test_attach_moves_dock_and_compares_structure_key(self):
         attach = _function_body(_structure_js(), "attach")

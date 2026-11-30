@@ -20,7 +20,7 @@ PAIR_URL = f"/pair/{TYPE}/1"
 PANEL_KEYS = {"idx", "n_pairs", "head", "summary", "groups",
               "data"}
 DATA_KEYS = {"groups", "existence", "pt_types", "n_frames",
-             "pair_label", "structure_mismatch"}
+             "pair_label", "structure_mismatch", "figure"}
 SWAP_TARGETS = (("head", "pairHead"), ("summary", "pairSummary"),
                 ("groups", "pairGroups"))
 FIGURE_PATTERN = r'<script id="pairFigure"[^>]*>(.*?)</script>'

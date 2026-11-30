@@ -47,7 +47,8 @@ def client():
 
 @pytest.fixture
 def universe():
-    return structure.load_universe(str(TPR), str(XTC))
+    fingerprint = structure.structure_fingerprint(str(TPR), str(XTC))
+    return structure.load_universe(str(TPR), str(XTC), fingerprint)
 
 
 def _structure_key(client) -> str:

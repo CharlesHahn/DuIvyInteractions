@@ -35,7 +35,7 @@ class TestUpdateApi:
 
     def test_mount_is_idempotent(self):
         body = _function_body(_source(), "mount")
-        assert "if (mounted) return;" in body
+        assert "if (mounted && viewer) return;" in body
         assert "mounted = true;" in body
 
     def test_script_self_mounts(self):

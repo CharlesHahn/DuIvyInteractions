@@ -52,9 +52,10 @@ _UNIVERSES: "OrderedDict[Tuple[str, str], Any]" = OrderedDict()
 _UNIVERSE_LOCK = threading.Lock()
 
 
-def load_universe(topology: str, trajectory: str) -> "mda.Universe":
-    """打开 (topology, trajectory) 对应的 Universe，最近 STRUCTURE_CACHE_SIZE 个复用。"""
-    key = (topology, trajectory)
+def load_universe(topology: str, trajectory: str,
+                  fingerprint: str = "") -> "mda.Universe":
+    """打开 Universe；缓存 key 含文件指纹（同路径文件变更不会复用旧对象）。"""
+    key = (topology, trajectory, fingerprint)
     with _UNIVERSE_LOCK:
         cached = _UNIVERSES.get(key)
         if cached is not None:
@@ -254,10 +255,13 @@ def cached_cif(universe: "mda.Universe") -> str:
 
 
 def cached_cif_gzip(universe: "mda.Universe") -> bytes:
-    """结构级 mmCIF 的 gzip 字节（按 Universe 缓存；与 pair 无关）。"""
+    """结构级 mmCIF 的 gzip 字节（只缓存 gzip，不写文本缓存）。"""
     cached = getattr(universe, "_dii_cif_gzip", None)
     if cached is None:
-        cached = gzip.compress(cached_cif(universe).encode("utf-8"),
+        text = getattr(universe, "_dii_cif", None)
+        if text is None:
+            text = topology_cif(universe)
+        cached = gzip.compress(text.encode("utf-8"),
                                compresslevel=GZIP_LEVEL)
         universe._dii_cif_gzip = cached
     return cached
@@ -433,20 +437,33 @@ def _wrapped_positions(universe: Any,
     return atoms.wrap(inplace=False)
 
 
-def alignment_errors(universe: "mda.Universe", interaction: Any) -> List[str]:
-    """h5 原子索引/名称/力场类型与结构不一致的错误列表（空 = 一致）。"""
-    atoms = _interaction_atoms(interaction)
+def alignment_errors(universe: "mda.Universe", interaction: Any,
+                     idx: Optional[int] = None) -> List[str]:
+    """h5 与结构不一致的错误列表；idx 给定时只校验该 pair 的基团原子。"""
+    atoms = (_pair_atoms(interaction, idx) if idx is not None
+             else _interaction_atoms(interaction))
     errors: List[str] = []
     if atoms:
         required = max(atom.atom_global_idx for atom in atoms) + 1
         if universe.atoms.n_atoms < required:
             errors.append(
                 f"structure has {universe.atoms.n_atoms} atoms; h5 needs {required}")
-    for atom in atoms[:SAMPLE_ATOMS]:
+    sampled = _sample_atoms(atoms) if idx is not None else atoms[:SAMPLE_ATOMS]
+    for atom in sampled:
         message = _atom_error(universe, atom)
         if message:
             errors.append(message)
     return errors
+
+
+def _sample_atoms(atoms: List[Any]) -> List[Any]:
+    """抽样：≤5 全查；>5 取前 5 + 等距 5（最多 10 个）。"""
+    if len(atoms) <= SAMPLE_ATOMS:
+        return atoms
+    step = max(1, len(atoms) // SAMPLE_ATOMS)
+    rest = atoms[SAMPLE_ATOMS:]
+    spread = [rest[index] for index in range(0, len(rest), step)]
+    return atoms[:SAMPLE_ATOMS] + spread[:SAMPLE_ATOMS]
 
 
 def _interaction_atoms(interaction: Any) -> List[Any]:
