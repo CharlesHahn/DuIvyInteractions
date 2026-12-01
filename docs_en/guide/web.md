@@ -125,9 +125,13 @@ The overview page groups cards by data source. Each interaction type gets one ca
 
 Click a card to open that type's detail page; `hot spots` next to the group heading opens the residue hot-spot page for that dataset.
 
+Each dataset block's header provides `reload` next to `remove`: it re-parses that dataset's h5 file list (`POST /select/reload`) so results can be refreshed in place after a rerun; reload discards the dataset's loaded 3D structure, and later requests with the old structure key return 409.
+
 ## Type Page
 
 The type page presents metadata, the matrix, the frame inspector, the aggregate table, hotspots, and distributions.
+
+The toolbar at the top of the page provides `CSV (all rows)` and `xvg/xpm (zip)`; the latter downloads a single-type xvg/xpm/csv archive produced by the same code path as the CLI `dii export` (`GET /download/export/<type>`, containing `<type>_count.xvg`, one xvg per numeric metric, `<type>_existence.xpm`, the π-stacking `<type>_type.xpm`, and `<type>_summary.csv`).
 
 ### Metadata and Run Provenance
 
@@ -140,6 +144,8 @@ If the h5 was produced by `dii run` in 0.2.0, a `run provenance` block also show
 - topology/trajectory/output paths and the working directory;
 - the input file sizes and modification times recorded in `run/inputs`;
 - an expandable equivalent command line.
+- if the run's output directory contains `dii-run.log`, the panel bottom shows a `download run log` button (only when the output directory is inside `--root` and the file exists; older runs do not show it).
+- a `run again` button (when a `run/` record exists): opens `/run?h5=<h5>` with topology/trajectory/output, force field, strategy, interaction types, `--select`, `--pairing`, and `--mark-redundant` prefilled from that run; an older h5 without a `run/` record shows no button, and a corrupt `run/` field falls back to an empty form with a notice.
 
 An older h5 without a `run/` group shows `run metadata not recorded (legacy h5)`; nothing else is affected. Field definitions are in {doc}`/reference/data_format`.
 
@@ -150,9 +156,10 @@ An older h5 without a `run/` group shows `run metadata not recorded (legacy h5)`
 - clicking a matrix row/cell opens the pair page; clicking a column header on the time axis moves the frame inspector to that frame;
 - `matrix window` accepts start/end frames and displays only the columns in that window; the window is a display filter, not a data change;
 - the search, minimum-occupancy, and sort controls above the matrix apply to both the matrix and the aggregate table;
+- `rows` caps how many rows the matrix delivers per request (default 200; choices 100/200/500/1000/all); the page renders via `GET /type/<name>?rows=N`, and `/api/matrix` accepts `limit` / `offset` and returns `matched` / `offset` / `limit` / `returned`;
 - π-stacking matrices are colored by P/T (P = parallel, T = T-shaped), with a matching legend.
 
-The canvas draws only the visible window, but the matrix endpoint returns every pair row matching the current filter (existence is encoded as compressed runs). With very large pair counts, the first matrix request can still produce a sizable JSON payload.
+The canvas draws only the visible window; the matrix endpoint slices rows at the `rows` cap (existence is encoded as compressed runs) but still filters and sorts every pair row on the server before slicing. With very large pair counts only the payload and front-end rendering shrink — server-side computation is unchanged.
 
 ### Frame Inspector
 
@@ -180,6 +187,8 @@ The aggregate table lists each pair's occupancy, numeric-metric mean/std, string
 
 Click a pair in the matrix, aggregate table, or frame inspector to open the pair page. The page starts with the 3D structure area, followed by summary, groups, metric curves, and the per-frame table.
 
+The metric-curve panel's title bar offers `CSV` and `PNG`: `CSV` downloads the current pair's per-frame data (`GET /download/pair-csv/<type>/<idx>`; columns `frame,time_ps,existence,<numeric metrics...>`, plus `stacking_type` for π-stacking; raw per-frame values, no downsampling, NaN left empty), and `PNG` exports the current curve chart; the `PNG` button in the 3D dock header saves a screenshot of the current Mol\* view as `dii-structure.png` (2048 px on the long edge).
+
 ### Structure Source
 
 The 3D view needs both a topology and a trajectory, read on the server; nothing is uploaded from the browser:
@@ -198,6 +207,7 @@ The topology and trajectory should match the inputs that produced the h5. The 3D
 - dashed lines connect **group geometric centers** (a water bridge with three groups draws two segments) and show the pair label/distance;
 - bulk background water is not drawn; only groups involved in the interaction are emphasized, and a bridging water in a water bridge appears as one of those groups;
 - the `existence` vector bar shows per-frame existence and, for π-stacking pairs, P/T coloring; use the mouse or the left/right arrow keys to change frames.
+- the 3D dock header provides `▶` / `❚❚` and a speed selector `0.5×` / `1×` / `2.5×`: playback runs frame by frame from the current frame and loops; it stops automatically when the existence bar is dragged, the page is hidden (switching browser tabs), the page changes, or the structure is unloaded; the button is disabled when there is only one frame or no loaded structure. Mol\*'s built-in animation controls are disabled, so playback is controlled only by the dock buttons.
 
 ### Frame Switching and Page Navigation
 
@@ -215,6 +225,7 @@ Open `/residues` from `hot spots` on the overview page or `top residues` on a ty
 - the bar chart is segmented by molecule (the h5 `molecule` field), colored by each residue's dominant interaction type;
 - search, sorting, and an include-water toggle (bridging water is excluded by default) are available;
 - `CSV` downloads the current filtered result.
+- a type chip links to `/type/<type>?search=<residue>`; when the page is already filtered by type, the residue label links to that page too. If several h5 files of the same type exist in one dataset and no unique mapping is possible, the chip degrades to plain text instead of linking to a partial data page.
 
 Residue identity is taken directly from the h5 `residue_id` / `residue_name`; no PDB remapping is performed.
 
@@ -235,9 +246,12 @@ After submission the job runs in the background and the job page:
 - shows status, elapsed time, the equivalent command, and the log tail;
 - offers `cancel` while running; cancellation terminates the process and kills it after a grace period if needed;
 - lists the `*.h5` files in the output directory when finished; **you must click `open results` to load that output directory as the current data source** — it is not loaded automatically;
-- provides the full log as a download.
+- provides the full log as a download (preferring the output directory's `dii-run.log`, falling back to the in-process log when the file is absent; same format as the CLI).
+- provides `reuse parameters` once the job ends (`/run?job=<id>`), equivalent to prefilling the `/run` form with that job's parameters; it is visible after completion, failure, or cancellation, and hidden while the job is running.
 
 Only one job may run at a time; the five most recent jobs are kept in process memory and are lost on restart. The form provides no file uploads; every path is confined by `--root` (or the default scope described above when it is unset).
+
+The log can also be downloaded directly with `GET /download/run-log?path=<output>`; the path is confined by `--root` (400 when out of bounds, 404 when missing).
 
 ## Security Boundaries
 
@@ -258,7 +272,9 @@ The group is optional: an older h5 without it reads exactly as before through `l
 
 - **3D is residue-level**: interacting residues are emphasized as sticks with lines between group centers; there are no atom-pair dashed lines or per-atom contact geometry;
 - **Background water is not drawn**: only groups participating in the current interaction are shown; a bridging water in a water bridge is an interacting group and does appear;
-- **The matrix is delivered in full**: the matrix endpoint returns every filtered pair row (existence as RLE runs), so the first matrix request for a very large h5 can be slow; the aggregate table is paginated, but the matrix has no server-side row pagination;
+- **The matrix row cap does not reduce server-side work**: the `rows` cap (default 200; choices 100/200/500/1000/all) only reduces the payload and front-end rendering; the server still filters and sorts every pair row before slicing. True server-side row pagination or virtual scrolling is not implemented yet;
+- **Web exports are built in memory in full**: the pair CSV and the type xvg/xpm zip are assembled completely inside the request thread before being returned, with no streaming; a single export is capped at 20 million pair-frames (`n_pairs × n_frames`), larger requests return 413, and exactly the cap is allowed; interaction-type/metric names inside the zip are sanitized, and a metric name that collides with `count` / `existence` / `summary` / `type` gets a `metric_` prefix (e.g. `pi_stacking_metric_count.xvg`). A very large system can still consume a lot of memory or hold the request thread for a long time;
+- **CSV formula-injection guard**: Web-downloaded CSVs (pair, aggregate table, hotspots, and the type summary) prefix a `'` to string cells starting with `=`, `+`, `-`, `@`, tab, or CR; numbers are unchanged;
 - **3D loading depends on server files**: topology/trajectory must be readable by the Web process and inside the root; auto-load requires a `run/` record and unchanged file sizes; the alignment check validates only the atom-index range, not atom order or chemical identity;
 - **3D first-load size**: entering the 3D view of any pair downloads the full topology (size grows with the number of atoms; the mmCIF for the Amber test system in this repository is 9.6 MB) and the trajectory file (43.7 MB for the same system); there is no cross-session persistent cache yet, so a page refresh downloads them again;
 - **Single-user, in-process state**: data sources, jobs, and the recent-job list are not persisted to a database; there is no isolation between users sharing one server;

@@ -18,6 +18,7 @@ Load the output directory from the previous `dii run` (or a single h5) via `+ lo
 - see pairs/frames, occupancy distribution, and flags per type on the overview page;
 - locate "which pair, at which frame" with the pairs × frames matrix and frame inspector on the type page;
 - sort/filter the aggregate table and download the same summary CSV as `dii export`;
+- download the same `xvg/xpm (zip)` archive as `dii export` from the type page, and export per-frame CSV and curve PNG from the pair page;
 - inspect dataset-level/type-level residue distributions on the hot-spot page;
 - view the 3D structure (topology/trajectory required) and per-frame metrics on the pair page.
 

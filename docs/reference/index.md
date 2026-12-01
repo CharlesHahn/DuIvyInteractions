@@ -16,7 +16,7 @@ DuIvyInteractions 0.2.0 的参考实现状态如下（与代码——`DuIvyInter
 - **周期边界（PBC）处理**：全部 8 类相互作用 × `two_pass`/`per_frame` 策略已按最小镜像（MIC）约定处理周期边界（距离、角度、电荷中心/环心聚合坐标与投影偏移），`per_tuple` 策略未启用 PBC。详见[已知限制](limitations)与设计文档 `doc/pbc_design.md`。
 - **水桥判据（显式氢）**：`per_frame`/`two_pass` 两侧各判一个氢键（H···A ≤ 2.5 Å、D-H···A ≥ 120°），并保留"水在中间"约束（∠供体H–Ow–受体A ∈ [71°,140°]）与三层配额（每水 ≤2 桥）。详见[判据](criteria)与设计文档 `doc/water_bridge_design.md`。
 - **疏水-芳香重叠标记**：`dii run --mark-redundant` 以原子级 × 逐帧标记与 π-π 重叠的疏水对-帧（**只标记不删除**），h5 可选 `flags/` 组 + CSV `avg_redundant_pi_stacking` 列；只跑 hydrophobic 时自动补跑 π-π。详见[命令参考](../guide/command.md)与设计文档 `doc/redundancy_marking_design.md`。
-- **范围与限制**：金属配位几何构型未匹配；Web 的 3D 为残基级表达，矩阵按筛选结果全量下发等，详见[已知限制](limitations)。
+- **范围与限制**：金属配位几何构型未匹配；Web 的 3D 为残基级表达，矩阵默认限制行数（`rows`，默认 200）但仍先构建全部行再切片等，详见[已知限制](limitations)。
 
 ```{toctree}
 :maxdepth: 1

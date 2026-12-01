@@ -1879,3 +1879,6 @@ body.routing { cursor: progress; }
 body.routing::before { content: ""; position: fixed; top: 0; left: 0; width: 35%; height: 2px;
   background: var(--accent); z-index: 9999; pointer-events: none;
   animation: routing-bar 0.9s linear infinite; }
+
+/* 链接化的热点类型 chip：沿用 a:hover 会多出下划线 */
+.chip:hover { text-decoration: none; }

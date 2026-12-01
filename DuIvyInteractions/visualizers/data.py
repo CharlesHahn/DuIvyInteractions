@@ -300,6 +300,50 @@ def pair_drilldown(interaction: Interaction, idx: int) -> Dict:
     return data
 
 
+_CSV_DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe_cell(value: Any) -> Any:
+    """CSV 公式注入防护：仅字符串以危险前缀开头时前置单引号。"""
+    if isinstance(value, str) and value.startswith(_CSV_DANGEROUS_PREFIXES):
+        return "'" + value
+    return value
+
+
+def pair_csv_table(interaction: Interaction,
+                   idx: int) -> Tuple[List[str], List[List[Any]]]:
+    """单对逐帧 CSV 数据（原始值，不做 bucket 下采样；NaN → 空串）。"""
+    if not 0 <= idx < interaction.n_pairs:
+        raise ValueError(f"pair index out of range: {idx}")
+    metrics = numeric_metrics(interaction)
+    columns = ["frame", "time_ps", "existence"] + metrics
+    has_pt = PT_METRIC in interaction.metrics
+    if has_pt:
+        columns.append("stacking_type")
+    times = np.asarray(interaction.times, dtype=float)
+    exists = np.asarray(interaction.existence[idx])
+    series = {name: interaction.metrics[name][idx] for name in metrics}
+    type_values = (np.asarray(interaction.metrics[PT_METRIC][idx]).astype(str)
+                   if has_pt else None)
+    rows: List[List[Any]] = []
+    for frame in range(interaction.n_frames):
+        row: List[Any] = [frame, _csv_number(times[frame]),
+                          int(exists[frame])]
+        row.extend(_csv_number(series[name][frame]) for name in metrics)
+        if has_pt:
+            row.append(csv_safe_cell(str(type_values[frame])))
+        rows.append(row)
+    return columns, rows
+
+
+def _csv_number(value: Any) -> Any:
+    """CSV 数值单元格：NaN → 空串，其余保留原始数值类型。"""
+    number = float(value)
+    if np.isnan(number):
+        return ""
+    return value.item() if isinstance(value, np.generic) else value
+
+
 def pair_types(interaction: Interaction, idx: int) -> List[str]:
     """逐帧 π-堆积类型（无该指标或越界时返回空列表）。"""
     if PT_METRIC not in interaction.metrics:

@@ -54,6 +54,7 @@ pip install duivyinteractions
 ```bash
 # 运行相互作用检测并保存 h5（--ff 必选，可选 amber/gromos/charmm/opls）
 dii run -t md.tpr -f md.xtc -o out/ --ff amber
+# 输出目录会追加 dii-run.log（时间/命令/输出；失败也记录）
 # 可选参数：
 #   --interactions hydrogen_bond,pi_stacking   只检测部分类型（默认 all=8类）
 #   --strategy two_pass|per_frame|per_tuple    检测策略（默认 two_pass）
@@ -155,6 +156,7 @@ pip install duivyinteractions
 ```bash
 # run interaction detection and save h5 (--ff required: amber/gromos/charmm/opls)
 dii run -t md.tpr -f md.xtc -o out/ --ff amber
+# the output directory also receives dii-run.log (header + stdout/stderr; failures included)
 # optional arguments:
 #   --interactions hydrogen_bond,pi_stacking    detect only selected types (default all=8)
 #   --strategy two_pass|per_frame|per_tuple     detection strategy (default two_pass)

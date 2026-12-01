@@ -41,8 +41,11 @@ $ ls out_amber/
 hydrogen_bond.h5          metal_coordination.h5     salt_bridge.h5
 hydrophobic.h5            pi_cation.h5              water_bridge.h5
 halogen_bond.h5           pi_stacking.h5
+dii-run.log
 ```
 
+> `dii-run.log` 是每次运行的追加日志（时间、命令行、cwd、版本 + stdout/stderr）；不参与 h5 读取与导出。日志不可写时只警告，不影响检测。
+>
 > `dii run` 成功时不打印中间过程；若某一类型检测失败，打印 `[WARN] <类型> detection failed: <原因>` 但不中断其余类型（`Pipeline.run` 逐类型 try/except，见 `DuIvyInteractions/DII.py`）。
 >
 > 在该测试集（101 帧）上，`two_pass` 策略检出盐桥 **47 对**（该数值即 `Tests/unittests/test_saltbridge_two_pass.py` 的断言基线，且全帧 distance 无缺失值）、π-堆积 **10 对**（38 个芳香环两两组合中实际成立的堆积对；已在当前代码上复核）。
@@ -128,7 +131,7 @@ pip install "duivyinteractions[viz]"
 dii web
 ```
 
-浏览器会自动打开终端打印的实际地址（默认 `http://127.0.0.1:8888`；端口被占用时自动顺延）。点击左侧 `+ load`，输入 `out_amber/`（或其中单个 `.h5`），即可在总览页看到各类型卡片；点击卡片进入 pairs × frames 矩阵、帧检查器、聚合表与热点页。
+浏览器会自动打开终端打印的实际地址（默认 `http://127.0.0.1:8888`；端口被占用时自动顺延）。点击左侧 `+ load`，输入 `out_amber/`（或其中单个 `.h5`），即可在总览页看到各类型卡片；点击卡片进入 pairs × frames 矩阵、帧检查器、聚合表与热点页。类型页可直接下载与 `dii export` 同源的 `xvg/xpm (zip)`，单对页可导出逐帧 CSV 与曲线 PNG。
 
 若要查看单对 3D 结构，需要提供生成 h5 时使用的 tpr/xtc：
 

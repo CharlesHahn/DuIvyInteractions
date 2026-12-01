@@ -36,6 +36,7 @@
 
 <div id="jobResult" class="panel job-result hidden" data-output-dir="{{ job.output_dir or '' }}">
   <h2>result</h2>
+  {% if run_again_url %}<a class="btn btn-sm" href="{{ run_again_url }}">reuse parameters</a>{% endif %}
   <div class="job-done hidden" id="jobDone">
     <p class="hint">written:</p>
     <ul class="job-h5-list" id="jobH5List">{% for name in job.h5_files %}<li class="mono">{{ name }}</li>{% endfor %}</ul>

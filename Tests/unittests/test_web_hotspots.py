@@ -554,3 +554,73 @@ class TestIdentity:
         client = _select_client(dataset)
         assert "PDB" not in _get_page(client, _ds(dataset))
         assert "PDB" not in client.get("/type/salt_bridge").text
+
+
+# ============================================================
+# 下钻类型映射：raw interaction_type → 合并 items 显示名
+# ============================================================
+
+class TestTypeLinks:
+
+    def _item(self, name, h5, raw):
+        from types import SimpleNamespace
+        return (name, h5, SimpleNamespace(interaction_type=raw))
+
+    def _state(self, batches):
+        items = []
+        for source, chunk in batches:
+            items.extend(chunk)
+        return {"sources": [source for source, _ in batches],
+                "items": items, "batch_items":
+                    {source["path"]: chunk for source, chunk in batches}}
+
+    def test_single_dataset_is_identity(self):
+        from DuIvyInteractions.web.app import _hotspot_type_links
+        source = {"path": "/ds"}
+        chunk = [self._item("salt_bridge", "/x/salt.h5", "salt_bridge")]
+        assert _hotspot_type_links(self._state([(source, chunk)]),
+                                   source) == {"salt_bridge": "salt_bridge"}
+
+    def test_second_dataset_points_to_deduped_name(self):
+        from DuIvyInteractions.web.app import _hotspot_type_links
+        a = {"path": "/a"}
+        b = {"path": "/b"}
+        chunk_a = [self._item("pi_stacking", "/a/pi.h5", "pi_stacking")]
+        chunk_b = [self._item("pi_stacking@pi.h5", "/b/pi.h5",
+                              "pi_stacking")]
+        state = self._state([(a, chunk_a), (b, chunk_b)])
+        assert _hotspot_type_links(state, a) == {
+            "pi_stacking": "pi_stacking"}
+        assert _hotspot_type_links(state, b) == {
+            "pi_stacking": "pi_stacking@pi.h5"}
+
+    def test_multiple_interactions_single_h5_map_each_type(self):
+        from DuIvyInteractions.web.app import _hotspot_type_links
+        source = {"path": "/ds"}
+        chunk = [self._item("salt_bridge", "/x/all.h5", "salt_bridge"),
+                 self._item("hydrogen_bond", "/x/all.h5", "hydrogen_bond")]
+        assert _hotspot_type_links(self._state([(source, chunk)]),
+                                   source) == {
+            "salt_bridge": "salt_bridge",
+            "hydrogen_bond": "hydrogen_bond"}
+
+    def test_same_raw_type_from_two_h5_is_ambiguous(self):
+        from DuIvyInteractions.web.app import _hotspot_type_links
+        source = {"path": "/ds"}
+        chunk = [self._item("salt_bridge_a", "/x/a.h5", "salt_bridge"),
+                 self._item("salt_bridge_b", "/x/b.h5", "salt_bridge")]
+        assert _hotspot_type_links(self._state([(source, chunk)]),
+                                   source) == {}
+
+    def test_same_h5_path_across_batches_maps_per_batch(self):
+        from DuIvyInteractions.web.app import _hotspot_type_links
+        a = {"path": "/a"}
+        b = {"path": "/b"}
+        chunk_a = [self._item("salt_bridge", "/shared/x.h5", "salt_bridge")]
+        chunk_b = [self._item("salt_bridge@x.h5", "/shared/x.h5",
+                              "salt_bridge")]
+        state = self._state([(a, chunk_a), (b, chunk_b)])
+        assert _hotspot_type_links(state, a) == {
+            "salt_bridge": "salt_bridge"}
+        assert _hotspot_type_links(state, b) == {
+            "salt_bridge": "salt_bridge@x.h5"}

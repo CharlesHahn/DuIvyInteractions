@@ -11,6 +11,12 @@
 <div id="pairGroups">{% include "_pair_groups.html" %}</div>
 
 <div class="panel">
+  <div class="section-head compact"><h2>curves</h2>
+    <div class="actions">
+      <a class="btn btn-sm" id="pairCsv" href="/download/pair-csv/{{ type | urlencode }}/{{ idx }}">CSV</a>
+      <button class="btn btn-sm" id="downloadPairChart" type="button">PNG</button>
+    </div>
+  </div>
   <div id="pairChart" class="chart"></div>
   {% if downsampled %}<p class="hint">curves are bucket-aggregated (mean per bucket); exact per-frame values are in the table below.</p>{% endif %}
 </div>

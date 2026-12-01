@@ -18,6 +18,7 @@ dii web
 - 在总览页按类型查看 pairs/frames、占有率分布与 flags；
 - 在类型页用 pairs × frames 矩阵和帧检查器定位“哪一对、在哪一帧”存在；
 - 在聚合表中排序/筛选并下载与 `dii export` 同源的 summary CSV；
+- 在类型页下载与 `dii export` 同源的 `xvg/xpm (zip)`，在单对页导出逐帧 CSV 与曲线 PNG；
 - 在残基热点页查看数据集级/类型级的残基分布；
 - 在单对页查看 3D 结构（需要 topology/trajectory）与逐帧指标。
 

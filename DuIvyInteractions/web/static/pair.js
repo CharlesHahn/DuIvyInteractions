@@ -21,6 +21,7 @@
   renderChart();
   renderFrames();
   bindPairNav();
+  bindChartDownload();
 
   function renderChart() {
     if (typeof Plotly === "undefined") {
@@ -42,6 +43,37 @@
         chart.textContent = "failed to render chart: " + error;
       });
     }
+  }
+
+  /* 曲线 PNG 导出：Plotly 直接把 graph div 渲染成图片，不依赖服务端 */
+  function bindChartDownload() {
+    var button = document.getElementById("downloadPairChart");
+    if (!button) return;
+    button.addEventListener("click", downloadChartPng);
+  }
+
+  function downloadChartPng() {
+    if (typeof Plotly === "undefined" || typeof Plotly.toImage !== "function") {
+      toast("PNG export is unavailable: Plotly is not loaded");
+      return;
+    }
+    Plotly.toImage(chart, {format: "png", width: 1200, height: 480})
+      .then(function (url) {
+        saveDataUrl(url, "dii-pair.png");
+      })
+      .catch(function (error) {
+        toast("PNG export failed: " + (error && error.message
+          ? error.message : error));
+      });
+  }
+
+  function saveDataUrl(url, filename) {
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   }
 
   function renderFrames() {
@@ -223,6 +255,12 @@
     cfg.idx = target;
     if (payload.n_pairs) cfg.n_pairs = payload.n_pairs;
     if (payload.pair_label) cfg.pair_label = payload.pair_label;
+    /* 页内切 pair 后 CSV 必须指向新 pair（否则导出的是上一对） */
+    var csv = document.getElementById("pairCsv");
+    if (csv) {
+      csv.href = "/download/pair-csv/" + encodeURIComponent(cfg.type) +
+        "/" + target;
+    }
     if (frames) {
       frames.state.start = 0;
       frames.state.next = null;

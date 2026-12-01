@@ -27,6 +27,7 @@
 
 {% include "_residue_chart.html" %}
 
+{% set type_links_map = type_links | default({}) %}
 {% if rows %}
 <div class="table-wrap hotspots-scroll">
   <table class="hotspots-table">
@@ -34,13 +35,13 @@
     <tbody>
     {% for row in rows %}
     <tr>
-      <td class="mono">{{ row.label }}</td>
+      <td class="mono">{% if type %}<a href="/type/{{ type | urlencode }}?search={{ row.label | urlencode }}">{{ row.label }}</a>{% else %}{{ row.label }}{% endif %}</td>
       <td>{{ "%.1f" | format(row.occupancy * 100) }}%</td>
       <td>{{ row.frames_active }}</td>
       <td>{{ row.n_pairs }}</td>
       <td>{{ row.n_partners }}</td>
       <td class="hotspots-types">
-        {% for t in row.types %}<span class="chip static">{{ t.type }} {{ "%.0f" | format(t.occupancy * 100) }}%</span>{% endfor %}
+        {% for t in row.types %}{% if t.type in type_links_map %}<a class="chip" href="/type/{{ type_links_map[t.type] | urlencode }}?search={{ row.label | urlencode }}">{{ t.type }} {{ "%.0f" | format(t.occupancy * 100) }}%</a>{% else %}<span class="chip static">{{ t.type }} {{ "%.0f" | format(t.occupancy * 100) }}%</span>{% endif %}{% endfor %}
       </td>
     </tr>
     {% endfor %}

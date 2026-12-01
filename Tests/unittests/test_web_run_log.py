@@ -112,8 +112,9 @@ def _h5_client():
     return client
 
 
-def test_type_page_hides_link_when_no_log(tmp_path):
+def test_type_page_hides_link_when_no_log(monkeypatch):
     client = _h5_client()
+    monkeypatch.setattr(web_app, "_has_run_log", lambda *args: False)
     html = client.get("/type/hydrogen_bond").text
     assert "/download/run-log?path=" not in html
     assert "download run log" not in html

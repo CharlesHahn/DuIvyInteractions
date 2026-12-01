@@ -7,8 +7,10 @@ import math
 import os
 from collections import OrderedDict
 import secrets
+import tempfile
 import threading
 import time
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import (
@@ -32,13 +34,15 @@ from ..visualizers import (
     add_recent, aggregate_table, cell_values, export_table, fig_pair,
     frame_activity, frame_view, get_exporter, hotspot_segments,
     interaction_meta, load_recent,
-    matrix_view, metric_stats, overview, pair_drilldown, pair_frames,
-    pair_summary, pair_types, parse_datasource, residue_hotspots, run_meta,
+    matrix_view, metric_stats, numeric_metrics, overview, pair_drilldown,
+    pair_frames, pair_summary, pair_types, parse_datasource,
+    residue_hotspots, run_meta,
     string_stats, type_summary,
 )
 # 聚合表首屏与 /api/rows 复用同一行组装/单位函数，避免两套格式化逻辑漂移。
 from ..visualizers.data import (
-    TABLE_PAGE_SIZE, _columns, _table_rows, _units, merge_batches)
+    TABLE_PAGE_SIZE, _columns, _table_rows, _units, csv_safe_cell,
+    merge_batches, pair_csv_table)
 from ..visualizers.structure import (
     alignment_errors, cached_cif, cached_cif_gzip, interaction_expressions,
     load_universe, structure_fingerprint,
@@ -60,6 +64,10 @@ ROWS_LIMIT_MIN = 1      # /api/rows 单次最少返回行数
 ROWS_LIMIT_MAX = 200    # /api/rows 单次最多返回行数
 ROWS_OFFSET_MIN = 0     # /api/rows 起始行号下限
 ROWS_DEFAULT_LIMIT = TABLE_PAGE_SIZE  # 首屏与聚合表分页大小一致
+MATRIX_ROWS_DEFAULT = 200  # 矩阵页默认返回行数
+MATRIX_ROWS_CHOICES = frozenset({0, 100, 200, 500, 1000})  # rows 合法档位
+EXPORT_MAX_CELLS = 20_000_000  # pair × frame 导出上限
+EXPORT_LIMIT_DETAIL = "export too large: {} pair-frames exceeds limit {}"
 HOTSPOT_SORT_FIELDS = ("occupancy", "pairs", "partners", "residue")
 HOTSPOT_DEFAULT_SORT = "occupancy"
 SORT_ASC = "asc"
@@ -326,6 +334,12 @@ def _register_home(app: FastAPI, state: Dict[str, Any], browse_mode: str,
         return await run_in_threadpool(_select, state,
                                        _form_value(body, "path"), root)
 
+    @app.post("/select/reload")
+    async def select_reload(request: Request) -> Response:
+        body = await request.body()
+        return await run_in_threadpool(_reload_batch, state,
+                                       _form_value(body, "path"), root)
+
     @app.post("/select/remove")
     async def select_remove(request: Request) -> Response:
         body = await request.body()
@@ -345,11 +359,11 @@ def _register_detail(app: FastAPI, state: Dict[str, Any],
     def type_page(request: Request, name: str, search: str = "",
                   min_occupancy: str = "0", sort_by: str = "occupancy",
                   sort_dir: str = "desc", page: int = 1,
-                  frame: int = 0) -> Response:
+                  frame: int = 0, rows: str = str(MATRIX_ROWS_DEFAULT)) -> Response:
         sort_by, sort_dir = _parse_sort(sort_by, sort_dir)
         return _render_type(request, state, name, search,
                             _parse_occupancy(min_occupancy), sort_by,
-                            sort_dir, page, frame)
+                            sort_dir, page, frame, _matrix_rows_limit(rows))
 
     @app.get("/pair/{name}/{idx}", response_class=HTMLResponse)
     def pair_page(request: Request, name: str, idx: int,
@@ -392,8 +406,9 @@ def _register_run_page(app: FastAPI, state: Dict[str, Any], browse_mode: str,
     """计算发起页、任务详情页与表单提交。"""
 
     @app.get("/run", response_class=HTMLResponse)
-    def run_page(request: Request, error: str = "") -> Response:
-        return _render_run(request, state, browse_mode, root, error)
+    def run_page(request: Request, error: str = "", h5: str = "",
+                 job: str = "") -> Response:
+        return _render_run(request, state, browse_mode, root, error, h5, job)
 
     @app.get("/run/{job_id}", response_class=HTMLResponse)
     def job_page(request: Request, job_id: str) -> Response:
@@ -422,6 +437,9 @@ def _register_http_error(app: FastAPI, state: Dict[str, Any]) -> None:
         if request.url.path.startswith("/api/"):
             return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         if request.url.path.startswith("/download/"):
+            if exc.status_code == 413:
+                return JSONResponse({"detail": exc.detail},
+                                    status_code=413)
             return Response(str(exc.detail), media_type="text/plain",
                             status_code=exc.status_code)
         return _error_page(request, state, exc.status_code, str(exc.detail))
@@ -483,12 +501,17 @@ def _register_matrix_api(app: FastAPI, state: Dict[str, Any]) -> None:
 
     @app.get("/api/matrix/{name}", response_model=None)
     def api_matrix(name: str, search: str = "", min_occupancy: float = 0.0,
-                   sort_by: str = "occupancy",
-                   sort_dir: str = "desc") -> Dict[str, Any]:
+                   sort_by: str = "occupancy", sort_dir: str = "desc",
+                   limit: int = 0, offset: int = 0) -> Dict[str, Any]:
+        if limit < 0 or offset < 0:
+            raise HTTPException(
+                status_code=422,
+                detail="limit/offset must be non-negative")
         sort_by, sort_dir = _parse_sort(sort_by, sort_dir)
-        return _guard(lambda: matrix_view(
+        payload = _guard(lambda: matrix_view(
             _get_interaction(state, name), search,
             _clamp_occupancy(min_occupancy), sort_by, sort_dir))
+        return _matrix_window(payload, limit, offset)
 
 
 def _register_rows_api(app: FastAPI, state: Dict[str, Any]) -> None:
@@ -504,6 +527,24 @@ def _register_rows_api(app: FastAPI, state: Dict[str, Any]) -> None:
             interaction, search, _parse_occupancy(min_occupancy), sort_by,
             sort_dir, _parse_int(offset, ROWS_OFFSET_MIN),
             _parse_int(limit, ROWS_DEFAULT_LIMIT)))
+
+
+def _matrix_rows_limit(raw: str) -> int:
+    """矩阵页 rows：仅 0/100/200/500/1000 有效，其余回落默认 200。"""
+    value = _parse_int(raw, MATRIX_ROWS_DEFAULT)
+    return value if value in MATRIX_ROWS_CHOICES else MATRIX_ROWS_DEFAULT
+
+
+def _matrix_window(payload: Dict[str, Any], limit: int,
+                   offset: int) -> Dict[str, Any]:
+    """矩阵行窗口：matched 为过滤后总数；limit=0/负数表示全部。"""
+    rows = payload["rows"]
+    start = max(offset, 0)
+    capped = limit if limit > 0 else 0
+    window = rows[start:start + capped] if capped else rows[start:]
+    payload.update({"rows": window, "matched": len(rows), "offset": start,
+                    "limit": capped, "returned": len(window)})
+    return payload
 
 
 def _rows_view(interaction: Interaction, search: str, min_occupancy: float,
@@ -603,6 +644,39 @@ def _register_csv_api(app: FastAPI, state: Dict[str, Any]) -> None:
         return Response(_to_csv(table), media_type="text/csv",
                         headers={"Content-Disposition":
                                  f"attachment; filename={filename}; "
+                                 f"filename*=UTF-8''{filename}"})
+
+    @app.get("/download/pair-csv/{name}/{idx}", response_model=None)
+    def download_pair_csv(name: str, idx: int) -> Response:
+        it = _get_interaction(state, name)
+        _check_export_size(it)
+        _check_export_size(
+            it, int(it.n_frames) * (len(numeric_metrics(it)) + 3))
+        if not 0 <= idx < it.n_pairs:
+            raise HTTPException(status_code=404,
+                                detail=f"pair index out of range: {idx}")
+        columns, rows = pair_csv_table(it, idx)
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(columns)
+        writer.writerows(rows)
+        filename = quote(f"dii-pair-{name}-{idx}.csv")
+        return Response(buffer.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition":
+                                 f'attachment; filename="{filename}"; '
+                                 f"filename*=UTF-8''{filename}"})
+
+    @app.get("/download/export/{name}", response_model=None)
+    def download_export(name: str) -> Response:
+        it = _get_interaction(state, name)
+        _check_export_size(it)
+        if it.n_pairs == 0 or it.n_frames == 0:
+            return JSONResponse({"detail": "nothing to export"},
+                                status_code=400)
+        filename = quote(f"dii-export-{name}.zip")
+        return Response(_export_archive(it), media_type="application/zip",
+                        headers={"Content-Disposition":
+                                 f'attachment; filename="{filename}"; '
                                  f"filename*=UTF-8''{filename}"})
 
 
@@ -1203,12 +1277,7 @@ def _remove_batch(state: Dict[str, Any], path: str) -> RedirectResponse:
         return _select_error(f"batch not loaded: {path}")
     with _structure_lock(state):
         del state["batch_items"][key]
-        registry = state.get("structures") or {}
-        registry.pop(key, None)
-        legacy = state.get("structure")
-        if legacy is not None and legacy.get("source") == key:
-            values = list(registry.values())
-            state["structure"] = values[-1] if values else None
+        _forget_structure(state, key)
     state["sources"] = [source for source in state["sources"]
                         if source["path"] != key]
     state["items"] = _merge_sources(state)
@@ -1240,10 +1309,54 @@ def _select(state: Dict[str, Any], path: str, root: str = "") -> RedirectRespons
         return _select_error(str(e))
     if not items:
         return _select_error(f"no usable .h5 found: {path}")
+    batch_key = _batch_key(str(target))
+    replacing = batch_key in state["batch_items"]
+    if replacing:
+        _forget_structure(state, batch_key)
     _add_batch(state, str(target), items)
     add_recent(path)
     loaded = len({h5 for _, h5, _ in items})
     return _loaded_redirect(_source_files(str(target)), loaded)
+
+
+def _reload_batch(state: Dict[str, Any], path: str,
+                  root: str = "") -> RedirectResponse:
+    """重新解析已载入批次（替换 items，并丢弃该批次旧结构）。"""
+    if not path.strip():
+        return _select_error("no path provided")
+    try:
+        target = _select_target(path, root)
+    except ValueError as e:
+        return _select_error(str(e))
+    batch_key = _batch_key(str(target))
+    if batch_key not in state["batch_items"]:
+        return _select_error(f"batch not loaded: {path}")
+    try:
+        items = parse_datasource(str(target))
+    except ValueError as e:
+        return _select_error(str(e))
+    if not items:
+        return _select_error(f"no usable .h5 found: {path}")
+    _forget_structure(state, batch_key)
+    _add_batch(state, str(target), items)
+    loaded = len({h5 for _, h5, _ in items})
+    return _loaded_redirect(_source_files(str(target)), loaded)
+
+
+def _forget_structure(state: Dict[str, Any], batch_key: str) -> None:
+    """丢弃某批次结构；source 为空或指向该批次的 legacy 一并清理。"""
+    with _structure_lock(state):
+        registry = state.get("structures") or {}
+        registry.pop(batch_key, None)
+        legacy = state.get("structure")
+        if legacy is None:
+            return
+        source = legacy.get("source")
+        if not source:
+            state["structure"] = None
+        elif source == batch_key:
+            values = list(registry.values())
+            state["structure"] = values[-1] if values else None
 
 
 def _select_target(path: str, root: str) -> Path:
@@ -1392,7 +1505,8 @@ def _render_index(request: Request, state: Dict[str, Any], error: str,
 
 def _render_type(request: Request, state: Dict[str, Any], name: str, search: str,
                  min_occupancy: float, sort_by: str, sort_dir: str,
-                 page: int, frame: int) -> HTMLResponse:
+                 page: int, frame: int,
+                 rows_limit: int = MATRIX_ROWS_DEFAULT) -> HTMLResponse:
     """类型页：元数据 + 分布 + pairs × frames 矩阵 + 帧检查器 + 聚合表。"""
     items = _source(state)[1]
     h5_path, it = _find_interaction(items, name)
@@ -1400,6 +1514,8 @@ def _render_type(request: Request, state: Dict[str, Any], name: str, search: str
     table = _attach_display_cells(
         aggregate_table(it, search, sort_by, sort_dir, page, clamped))
     meta = interaction_meta(it, h5_path)
+    run_again_url = (f"/run?h5={quote(h5_path)}"
+                     if meta.get("run") else "")
     return TEMPLATES.TemplateResponse(request, "type.html", {
         "title": name, "type": name, "search": search,
         "min_occupancy": clamped,
@@ -1408,9 +1524,11 @@ def _render_type(request: Request, state: Dict[str, Any], name: str, search: str
         "frame": _clamp_frame(frame, it.n_frames),
         "meta": meta,
         "has_run_log": _has_run_log(state, meta.get("run")),
+        "run_again_url": run_again_url,
         "stats": metric_stats(it), "string_stats": string_stats(it),
         "activity": frame_activity(it), "table": table,
-        "rows_limit": ROWS_DEFAULT_LIMIT,
+        "rows_limit": rows_limit,
+        "table_rows_limit": ROWS_DEFAULT_LIMIT,
         "rows_offset": (table["page"] - 1) * TABLE_PAGE_SIZE,
         **_type_hotspot_context(state, name, h5_path, it),
         **_page_nav(state, name),
@@ -1458,9 +1576,22 @@ def _hotspot_context(state: Dict[str, Any], source: Dict[str, Any],
             "dataset": {"path": source["path"], "name": source["name"]},
             "type": type_name, "rows": rows, "total": len(rows),
             "segments": hotspot_segments(rows),
+            "type_links": _hotspot_type_links(state, source),
             "include_water": include_water, "sort_by": field,
             "sort_dir": direction, "search": search,
             **_page_nav(state, type_name)}
+
+
+def _hotspot_type_links(state: Dict[str, Any],
+                        source: Dict[str, Any]) -> Dict[str, str]:
+    """该批次 raw interaction_type → 合并 items 显示名；歧义类型不映射。"""
+    chunk = next((chunk for batch, chunk in _batch_chunks(state)
+                  if batch["path"] == source["path"]), [])
+    names: Dict[str, Optional[str]] = {}
+    for name, _, interaction in chunk:
+        raw = interaction.interaction_type
+        names[raw] = None if raw in names else name
+    return {raw: name for raw, name in names.items() if name is not None}
 
 
 def _hotspot_dataset(state: Dict[str, Any],
@@ -1564,12 +1695,12 @@ def _hotspot_csv(rows: List[Dict[str, Any]]) -> str:
     """残基热点行 → CSV 文本（表头固定，types 为 name:占比 分号拼接）。"""
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(HOTSPOT_CSV_COLUMNS)
+    writer.writerow([csv_safe_cell(value) for value in HOTSPOT_CSV_COLUMNS])
     for row in rows:
         writer.writerow([
-            row["label"], row["occupancy"], row["frames_active"],
-            row["n_pairs"], row["n_partners"], row["n_types"],
-            _hotspot_types_text(row["types"])])
+            csv_safe_cell(row["label"]), row["occupancy"],
+            row["frames_active"], row["n_pairs"], row["n_partners"],
+            row["n_types"], csv_safe_cell(_hotspot_types_text(row["types"]))])
     return buffer.getvalue()
 
 
@@ -1767,8 +1898,10 @@ def _pair_run_meta(h5_path: str) -> Optional[Dict[str, Any]]:
 
 
 def _render_run(request: Request, state: Dict[str, Any], browse_mode: str,
-                root: str, error: str) -> HTMLResponse:
-    """计算发起页：参数表单默认值 + 最近任务。"""
+                root: str, error: str, h5: str = "",
+                job_id: str = "") -> HTMLResponse:
+    """计算发起页：参数表单（可预填）+ 最近任务。"""
+    form, note = _run_prefill(state, root, h5, job_id)
     return TEMPLATES.TemplateResponse(request, "run.html", {
         "title": "new calculation",
         "browse_mode": browse_mode,
@@ -1777,11 +1910,59 @@ def _render_run(request: Request, state: Dict[str, Any], browse_mode: str,
         "strategies": list(STRATEGIES),
         "pairings": list(PAIRINGS),
         "interactions": list(INTERACTIONS),
-        "form": _run_form_defaults(),
+        "form": form,
+        "prefill_note": note,
         "error": error,
         "recent_jobs": _recent_jobs(state["jobs"]),
         **_page_nav(state),
     })
+
+
+def _run_prefill(state: Dict[str, Any], root: str, h5: str,
+                 job_id: str) -> Tuple[Dict[str, Any], str]:
+    """按 h5 的 run/ 记录或历史 job 生成表单初值；失败返回空表单 + note。"""
+    if job_id:
+        job = state["jobs"].get(job_id)
+        if job is None:
+            return _run_form_defaults(), f"job not found: {job_id}"
+        return _form_from_params(job.params), f"prefilled from job {job_id}"
+    if h5:
+        try:
+            target = confine(root, h5)
+        except ValueError as error:
+            return _run_form_defaults(), f"cannot prefill: {error}"
+        try:
+            record = load_run_meta(str(target))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError,
+                OverflowError, IndexError) as error:
+            return _run_form_defaults(), f"cannot prefill: {error}"
+        if record is None:
+            return _run_form_defaults(), f"no run metadata: {h5}"
+        return _form_from_record(record), f"prefilled from {target}"
+    return _run_form_defaults(), ""
+
+
+def _form_from_record(record: RunRecord) -> Dict[str, Any]:
+    """h5 run/ 记录 → 表单初值。"""
+    meta = record.meta
+    return {"topology": meta.topology, "trajectory": meta.trajectory,
+            "output": meta.output, "ff": meta.ff,
+            "strategy": meta.strategy,
+            "interactions": list(meta.interactions),
+            "select": "\n".join(meta.select),
+            "pairing": meta.pairing,
+            "mark_redundant": bool(meta.mark_redundant)}
+
+
+def _form_from_params(params: Any) -> Dict[str, Any]:
+    """历史 job 参数 → 表单初值。"""
+    return {"topology": params.topology, "trajectory": params.trajectory,
+            "output": params.output, "ff": params.ff,
+            "strategy": params.strategy,
+            "interactions": list(params.interactions),
+            "select": "\n".join(params.select),
+            "pairing": params.pairing,
+            "mark_redundant": bool(params.mark_redundant)}
 
 
 def _run_form_defaults() -> Dict[str, Any]:
@@ -1799,6 +1980,7 @@ def _render_job(request: Request, state: Dict[str, Any], job_id: str,
     return TEMPLATES.TemplateResponse(request, "job.html", {
         "title": "job", "browse_mode": browse_mode, "root": root,
         "job": _job_view(job), "recent_jobs": _recent_jobs(state["jobs"]),
+        "run_again_url": "/run?job=" + quote(job.id),
         **_page_nav(state),
     })
 
@@ -1914,11 +2096,91 @@ def _run_log_response(job: Job) -> Response:
                              f'attachment; filename="{filename}"'})
 
 
+def _sanitize_csv_file(path: str) -> None:
+    """重写 CSV 文件：字符串危险前缀转义，数字文本保持原样。"""
+    with open(path, newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        for row in rows:
+            writer.writerow([_safe_parsed_csv(cell) for cell in row])
+
+
+def _safe_parsed_csv(cell: str) -> str:
+    """csv.reader 全部返回 str；数值文本不转义，其余走共享防护。"""
+    try:
+        float(cell)
+        return cell
+    except ValueError:
+        return csv_safe_cell(cell)
+
+
+def _check_export_size(interaction: Any, cells: Optional[int] = None) -> None:
+    """导出规模上限：超过封顶直接 413，避免 OOM/长线程占用。"""
+    if cells is None:
+        cells = int(interaction.n_pairs) * int(interaction.n_frames)
+    if cells > EXPORT_MAX_CELLS:
+        raise HTTPException(
+            status_code=413,
+            detail=EXPORT_LIMIT_DETAIL.format(cells, EXPORT_MAX_CELLS))
+
+
+def _safe_token(value: Any, fallback: str) -> str:
+    """文件名 token：仅保留字母数字/_.-，其余替换下划线；无意义回退。"""
+    cleaned = "".join(
+        char if (char.isascii() and (char.isalnum() or char in "_.-"))
+        else "_" for char in str(value or ""))
+    cleaned = cleaned.lstrip(".")
+    if not cleaned or not any(char.isalnum() for char in cleaned):
+        return fallback
+    return cleaned
+
+
+def _export_archive(interaction: Interaction) -> bytes:
+    """单类型 xvg/xpm/csv 打包为 zip（只用系统临时目录）。"""
+    exporter = get_exporter(interaction)
+    stem = _safe_token(interaction.interaction_type, "interaction")
+    with tempfile.TemporaryDirectory() as directory:
+        used = set()
+        count_name = f"{stem}_count.xvg"
+        exporter.save_xvg_count(interaction,
+                                os.path.join(directory, count_name))
+        used.add(count_name)
+        reserved = {"count", "existence", "summary", "type"}
+        for metric in numeric_metrics(interaction):
+            safe_metric = _safe_token(metric, "metric")
+            name = f"{stem}_{safe_metric}.xvg"
+            if safe_metric in reserved or name in used:
+                name = f"{stem}_metric_{safe_metric}.xvg"
+            index = 2
+            while name in used:
+                name = f"{stem}_metric_{safe_metric}_{index}.xvg"
+                index += 1
+            exporter.save_xvg(interaction, metric,
+                              os.path.join(directory, name))
+            used.add(name)
+        exporter.save_xpm(interaction, os.path.join(
+            directory, f"{stem}_existence.xpm"))
+        if interaction.interaction_type == "pi_stacking":
+            exporter.save_xpm_stacking_type(interaction, os.path.join(
+                directory, f"{stem}_type.xpm"))
+        summary_name = f"{stem}_summary.csv"
+        exporter.to_csv_summary(interaction,
+                                os.path.join(directory, summary_name))
+        _sanitize_csv_file(os.path.join(directory, summary_name))
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for entry in sorted(os.listdir(directory)):
+                archive.write(os.path.join(directory, entry), arcname=entry)
+    return buffer.getvalue()
+
+
 def _to_csv(table: Dict[str, Any]) -> str:
-    """表格数据 → CSV 字符串（含表头，行序与视图一致）。"""
+    """表格数据 → CSV 字符串（含表头；字符串单元格做公式注入防护）。"""
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(table["columns"])
+    writer.writerow([csv_safe_cell(value) for value in table["columns"]])
     for row in table["rows"]:
-        writer.writerow([row[column] for column in table["columns"]])
+        writer.writerow([csv_safe_cell(row[column])
+                         for column in table["columns"]])
     return buffer.getvalue()

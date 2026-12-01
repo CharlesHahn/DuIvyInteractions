@@ -199,6 +199,18 @@ dii run -t md.tpr -f md.xtc -o out/ --ff amber
 
 h5 格式版本为 1.0（`io/h5.py` 的 `FORMAT_VERSION`），gzip 压缩，详见{doc}`/reference/data_format`。
 
+### 运行日志
+
+每次 `dii run` 还会向输出目录追加写 `dii-run.log`（append，多次运行共用一个文件）：
+
+- 每次运行先写一段日志头：时间戳、完整命令行、工作目录与 `dii` 版本；
+- 运行期间 stdout 与 stderr 同时写入终端和日志文件，包含 `[INFO]` / `[WARN]` / `error:` 等输出；
+- 检测失败（如 `ValueError`）时同样落盘 `error: ...`，便于事后排查；
+- 日志文件无法创建或写入（如目录只读）时只向 stderr 打印一条 warning，**不会中断检测**；
+- `dii-run.log` 不属于 h5 格式，`dii export` 与 Web 数据源载入都会忽略它。
+
+Web 发起的计算同样由 CLI 子进程写出该文件，任务页与类型页可直接下载（见[Web 界面使用指南](web.md)）。
+
 ### 策略说明
 
 | 策略 | 机制 | 适用场景 |

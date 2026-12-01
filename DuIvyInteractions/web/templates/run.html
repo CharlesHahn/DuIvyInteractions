@@ -16,6 +16,7 @@
 <p class="run-status hidden" id="runStatus" role="alert"></p>
 
 <form class="run-form" id="runForm" method="post" action="/run">
+  {% if prefill_note %}<p class="hint">{{ prefill_note }}</p>{% endif %}
   <div class="panel">
     <h2>inputs</h2>
     <div class="run-grid">

@@ -339,3 +339,29 @@ class TestServerUnchanged:
         body = _function_body(text, "bindPairNav")
         assert 'document.getElementById("pairHead")' in body
         assert "document.addEventListener" not in body
+
+
+# ============================================================
+# pjax 后结构表单/浏览按钮：document 级委托（脚本 data-once，监听常驻）
+# ============================================================
+
+
+class TestStructureFormDelegation:
+    def test_submit_is_delegated_at_document_level(self):
+        text = _structure_js()
+        assert 'document.addEventListener("submit", function (event) {' in text
+        assert 'event.target.id === "structureForm"' in text
+        assert "selectStructure(event);" in text
+        assert 'form.addEventListener("submit"' not in text
+
+    def test_browse_buttons_are_delegated_at_document_level(self):
+        text = _structure_js()
+        assert '"button[data-browse]"' in text
+        assert "onBrowseClick({ currentTarget: button, target: button })" in text
+        assert "browseButtons[i].addEventListener" not in text
+
+    def test_select_structure_reads_live_dom_after_pjax(self):
+        body = _function_body(_structure_js(), "selectStructure")
+        assert 'document.getElementById("topologyInput")' in body
+        assert 'document.getElementById("trajectoryInput")' in body
+        assert 'document.getElementById("openStructure")' in body

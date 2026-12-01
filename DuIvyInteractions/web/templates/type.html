@@ -15,6 +15,7 @@
   </div>
   <div class="actions">
     <a class="btn btn-sm" href="/download/csv/{{ type | urlencode }}?search={{ search | urlencode }}&sort_by={{ sort_by | urlencode }}&sort_dir={{ sort_dir }}&min_occupancy={{ min_occupancy }}">CSV (all rows)</a>
+    {% if n_pairs and n_frames %}<a class="btn btn-sm" href="/download/export/{{ type | urlencode }}">xvg/xpm (zip)</a>{% endif %}
   </div>
 </div>
 
@@ -68,6 +69,7 @@
     {% if has_run_log %}
     <p class="run-log-link"><a class="btn btn-sm" href="/download/run-log?path={{ run_info.output | urlencode }}">download run log</a></p>
     {% endif %}
+    {% if run_again_url %}<p class="run-again"><a class="btn btn-sm" href="{{ run_again_url }}">run again</a></p>{% endif %}
     {% else %}
     <p class="muted run-meta-missing">run metadata not recorded (legacy h5)</p>
     {% endif %}
@@ -108,6 +110,11 @@
     <select name="sort_dir">
       <option value="desc"{% if sort_dir == "desc" %} selected{% endif %}>desc</option>
       <option value="asc"{% if sort_dir == "asc" %} selected{% endif %}>asc</option>
+    </select>
+    <select name="rows">
+      {% for n in [100,200,500,1000,0] %}
+      <option value="{{ n }}"{% if rows_limit == n %} selected{% endif %}>{{ 'all' if n == 0 else n ~ ' rows' }}</option>
+      {% endfor %}
     </select>
     <button class="btn btn-sm">apply filters</button>
   </form>
@@ -165,7 +172,7 @@
   {% else %}
   <p class="muted">no pairs match the current filter</p>
   {% endif %}
-  {% set rows_cfg = {"url": "/api/rows/" ~ (type | urlencode), "type": type, "search": search, "min_occupancy": min_occupancy, "sort_by": sort_by, "sort_dir": sort_dir, "total": table.total, "limit": rows_limit, "offset": rows_offset} %}
+  {% set rows_cfg = {"url": "/api/rows/" ~ (type | urlencode), "type": type, "search": search, "min_occupancy": min_occupancy, "sort_by": sort_by, "sort_dir": sort_dir, "total": table.total, "limit": table_rows_limit, "offset": rows_offset} %}
   <script id="rowsConfig" type="application/json">{{ rows_cfg | tojson }}</script>
 </div>
 
@@ -274,7 +281,7 @@
 </div>
 {% endif %}
 
-{% set matrix_cfg = {"url": "/api/matrix/" ~ (type | urlencode), "type": type, "search": search, "min_occupancy": min_occupancy, "sort_by": sort_by, "sort_dir": sort_dir, "n_frames": n_frames, "frame": frame} %}
+{% set matrix_cfg = {"url": "/api/matrix/" ~ (type | urlencode), "type": type, "search": search, "min_occupancy": min_occupancy, "sort_by": sort_by, "sort_dir": sort_dir, "n_frames": n_frames, "frame": frame, "limit": rows_limit} %}
 {% if has_pt %}{% set _ = matrix_cfg.update({"pt_colors": pt_colors}) %}{% endif %}
 <script id="matrixConfig" type="application/json">{{ matrix_cfg | tojson }}</script>
 {% endblock %}

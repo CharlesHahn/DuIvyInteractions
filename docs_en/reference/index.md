@@ -16,7 +16,7 @@ The reference implementation state of DuIvyInteractions 0.2.0 is as follows (eac
 - **Periodic-boundary (PBC) handling**: all eight interaction types × the `two_pass`/`per_frame` strategies are processed under the minimum-image convention (MIC) — distances, angles, charge-center / ring-center aggregate coordinates and projection offsets; the `per_tuple` strategy is not PBC-enabled. See [Known Limitations](limitations) and the design document `doc/pbc_design.md`.
 - **Water-bridge criteria (explicit hydrogens)**: `per_frame`/`two_pass` judge one hydrogen bond on each side (H···A ≤ 2.5 Å, D-H···A ≥ 120°), retaining the "water in between" constraint (∠donor H–Ow–acceptor A ∈ [71°,140°]) and a three-layer quota (≤2 bridges per water). See [Criteria](criteria) and `doc/water_bridge_design.md`.
 - **Hydrophobic-aromatic overlap marking**: `dii run --mark-redundant` marks hydrophobic pair-frames overlapping π-π stacking at atom level × per frame (**mark only, never remove**), with an optional h5 `flags/` group + CSV `avg_redundant_pi_stacking` column; a hydrophobic-only run auto-runs π-π. See [Command Reference](../guide/command.md) and `doc/redundancy_marking_design.md`.
-- **Scope and limitations**: metal coordination geometry is not matched; the Web 3D view is residue-level, and the matrix is delivered in full for the current filter; see [Known Limitations](limitations).
+- **Scope and limitations**: metal coordination geometry is not matched; the Web 3D view is residue-level, and the matrix caps rows by default (`rows`, default 200) but still builds every row before slicing; see [Known Limitations](limitations).
 
 ```{toctree}
 :maxdepth: 1

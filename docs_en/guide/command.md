@@ -195,6 +195,18 @@ dii run -t md.tpr -f md.xtc -o out/ --ff amber
 
 The h5 format version is 1.0 (`FORMAT_VERSION` in `io/h5.py`), gzip-compressed; see {doc}`/reference/data_format`.
 
+### Run Log
+
+Every `dii run` also appends to `dii-run.log` in the output directory (append; multiple runs share one file):
+
+- each run first writes a log header: timestamp, full command line, working directory, and `dii` version;
+- during the run, stdout and stderr are written to both the terminal and the log file, including `[INFO]` / `[WARN]` / `error:` output;
+- a failed detection (e.g. `ValueError`) is likewise written to disk as `error: ...`, for after-the-fact diagnosis;
+- if the log file cannot be created or written (e.g. a read-only directory), only a warning is printed to stderr — **detection is not interrupted**;
+- `dii-run.log` is not part of the h5 format, and both `dii export` and Web data-source loading ignore it.
+
+Calculations launched from the Web write the same file through the CLI subprocess; the job page and type page can download it directly (see the [Web Interface Guide](web.md)).
+
 ### Strategy Descriptions
 
 | Strategy | Mechanism | Use Case |

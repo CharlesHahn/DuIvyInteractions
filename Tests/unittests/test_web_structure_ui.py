@@ -442,7 +442,9 @@ class TestNativeTrajectoryScript:
 
     def test_script_polls_native_trajectory_controls(self):
         text = _structure_js()
-        assert "viewportShowTrajectoryControls: true" in text
+        # 原生播放/动画控件关闭：自定义播放是唯一写者；轮询仍用于读取 TrajectoryInfo
+        assert "viewportShowTrajectoryControls: false" in text
+        assert "viewportShowAnimation: false" in text
         assert "FRAME_POLL_MS = 150" in text
         assert "TrajectoryInfo" in text
         assert "setInterval(pollFrame, FRAME_POLL_MS)" in text
@@ -550,7 +552,8 @@ class TestNativeTrajectoryScript:
         assert "collapseRightPanel: false" in text
         assert "viewportShowControls: true" in text
         assert "viewportShowSettings: true" in text
-        assert "viewportShowTrajectoryControls: true" in text
+        # 原生轨迹播放控件关闭：播放由坞头自定义控件负责（避免两个写者改 model 帧）
+        assert "viewportShowTrajectoryControls: false" in text
 
     def test_script_has_no_self_made_toggle_logic(self):
         """自造的 controls/sequence 开关逻辑必须全部删除，不主动改 Mol* tab。"""
@@ -650,3 +653,101 @@ class TestGroupLegendAndCss:
         assert ".filepick-row" in text
         assert ".structure-toolbar" not in text
         assert ".structure-toggle" not in text
+
+
+# ============================================================
+# 3D 截图导出（坞头 PNG 按钮 → Mol* viewportScreenshot）
+# ============================================================
+
+
+class TestScreenshotExport:
+    def test_dock_head_has_screenshot_button(self, client):
+        html = _page(client)
+        assert 'id="downloadStructurePng"' in html
+        button = re.search(r'<button[^>]*id="downloadStructurePng"[^>]*>',
+                           html)
+        assert button, "screenshot button missing"
+        assert "disabled" in button.group(0)
+        assert "<h2>3D structure</h2>" in html
+
+    def test_script_wires_viewport_screenshot(self):
+        text = _structure_js()
+        assert 'getElementById("downloadStructurePng")' in text
+        assert "viewportScreenshot" in text
+        assert 'toDataURL("image/png")' in text
+        assert "getPreview(task, SCREENSHOT_SIZE)" in text
+        assert "dii-structure.png" in text
+
+    def test_screenshot_enabled_only_after_structure_loaded(self):
+        init = _function_body(_structure_js(), "initViewer")
+        assert "ready = true;" in init
+        assert "enableScreenshot(true)" not in init
+        load = _function_body(_structure_js(), "loadScene")
+        assert "enableScreenshot(!!structureRef);" in load
+        helper = _function_body(_structure_js(), "enableScreenshot")
+        assert "screenshotButton.disabled = !enabled" in helper
+
+    def test_screenshot_disabled_on_failure_and_detach(self):
+        assert "enableScreenshot(false);" in _function_body(
+            _structure_js(), "resetStructureState")
+        assert "enableScreenshot(false);" in _function_body(
+            _structure_js(), "detach")
+
+    def test_screenshot_requires_structure_and_ignores_repeat_clicks(self):
+        body = _function_body(_structure_js(), "downloadScreenshot")
+        assert "if (screenshotBusy) return;" in body
+        assert body.index("if (screenshotBusy) return;") < body.index(
+            "if (!structureRef)")
+        assert "screenshotBusy = true;" in body
+        assert "screenshotBusy = false;" in body
+
+
+    def test_screenshot_timeout_resets_busy_and_skips_save(self):
+        text = _structure_js()
+        assert "var SCREENSHOT_TIMEOUT_MS = 10000;" in text
+        body = _function_body(text, "downloadScreenshot")
+        assert "timedOut = true;" in body
+        assert 'notifyError("3D screenshot timed out")' in body
+        assert "clearTimeout(timer);" in body
+        assert "if (!timedOut) screenshotBusy = false;" in body
+        # 超时后才 resolve 的任务不得再保存图片
+        assert body.index("if (timedOut) return;") < body.index("saveDataUrl(")
+
+
+# ============================================================
+# pjax 表单委托 / 原生控件关闭 / chip hover
+# ============================================================
+
+
+class TestStructureFormLiveDom:
+    def test_submit_and_browse_are_document_delegated(self):
+        text = _structure_js()
+        assert 'document.addEventListener("submit", function (event) {' in text
+        assert 'event.target.id === "structureForm"' in text
+        assert '"button[data-browse]"' in text
+        assert "onBrowseClick({ currentTarget: button, target: button })" in text
+        assert "browseButtons[i].addEventListener" not in text
+        assert "var browseButtons" not in text
+        assert 'form.addEventListener("submit"' not in text
+
+    def test_select_structure_queries_live_dom(self):
+        body = _function_body(_structure_js(), "selectStructure")
+        for element_id in ("topologyInput", "trajectoryInput", "openStructure"):
+            assert 'document.getElementById("%s")' % element_id in body
+        prefill = _function_body(_structure_js(), "prefillAutoPaths")
+        assert 'document.getElementById("topologyInput")' in prefill
+        assert 'document.getElementById("trajectoryInput")' in prefill
+        fmt = _function_body(_structure_js(), "trajectoryFormat")
+        assert 'document.getElementById("trajectoryInput")' in fmt
+
+
+class TestNativePlaybackControlsOff:
+    def test_native_animation_and_trajectory_controls_disabled(self):
+        text = _structure_js()
+        assert "viewportShowAnimation: false" in text
+        assert "viewportShowTrajectoryControls: false" in text
+        assert "自定义控件" in text or "两个写者" in text
+
+    def test_css_chip_hover_has_no_underline(self):
+        text = APP_CSS.read_text(encoding="utf-8")
+        assert ".chip:hover { text-decoration: none; }" in text

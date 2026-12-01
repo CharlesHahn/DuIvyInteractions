@@ -112,7 +112,7 @@ def _load_modal(html: str) -> str:
     if '<div class="load-modal hidden" id="loadModal">' not in html:
         return ""
     return html.split('<div class="load-modal hidden" id="loadModal">', 1)[1] \
-               .split('<div id="toast"', 1)[0]
+               .split('<div id="viewerDock"', 1)[0]
 
 
 def _node_ellipsis(cases):

@@ -41,8 +41,11 @@ $ ls out_amber/
 hydrogen_bond.h5          metal_coordination.h5     salt_bridge.h5
 hydrophobic.h5            pi_cation.h5              water_bridge.h5
 halogen_bond.h5           pi_stacking.h5
+dii-run.log
 ```
 
+> `dii-run.log` is the append-only log of each run (time, command line, cwd, version + stdout/stderr); it takes no part in h5 reading or export. If the log cannot be written, only a warning is printed and detection is unaffected.
+>
 > `dii run` prints no intermediate output on success; if a type fails, it prints `[WARN] <type> detection failed: <reason>` without interrupting the other types (per-type try/except in `Pipeline.run`, see `DuIvyInteractions/DII.py`).
 >
 > On this test set (101 frames), the `two_pass` strategy detects **47** salt-bridge pairs (this number is the assertion baseline of `Tests/unittests/test_saltbridge_two_pass.py`, with no missing distance values over all frames) and **10** π-stacking pairs (the pairs actually formed among the 38 aromatic rings; re-verified against the current code).
@@ -151,7 +154,7 @@ pip install "duivyinteractions[viz]"
 dii web
 ```
 
-The browser opens the actual URL printed in the terminal (default `http://127.0.0.1:8888`; the port advances if it is occupied). Click `+ load`, enter `out_amber/` (or a single `.h5` inside it), and the overview page shows one type card per interaction; click a card for the pairs × frames matrix, frame inspector, aggregate table, and hotspots.
+The browser opens the actual URL printed in the terminal (default `http://127.0.0.1:8888`; the port advances if it is occupied). Click `+ load`, enter `out_amber/` (or a single `.h5` inside it), and the overview page shows one type card per interaction; click a card for the pairs × frames matrix, frame inspector, aggregate table, and hotspots. The type page can download the same `xvg/xpm (zip)` archive as `dii export`, and the pair page exports per-frame CSV and curve PNG.
 
 To view a pair in 3D, provide the tpr/xtc used to produce the h5:
 

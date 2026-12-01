@@ -384,14 +384,22 @@
   }
 
   function matrixUrl() {
-    return cfg.url + "?search=" + encodeURIComponent(cfg.search || "") +
+    var url = cfg.url + "?search=" + encodeURIComponent(cfg.search || "") +
       "&min_occupancy=" + (cfg.min_occupancy || 0) +
       "&sort_by=" + encodeURIComponent(cfg.sort_by || "occupancy") +
       "&sort_dir=" + encodeURIComponent(cfg.sort_dir || "desc");
+    /* rows 上限来自页面 rows 选择（0 = all），服务端按 limit 截断并回传 matched */
+    if (cfg.limit !== undefined && cfg.limit !== null) {
+      url += "&limit=" + encodeURIComponent(cfg.limit);
+    }
+    return url;
   }
 
   function applyMatrix(data) {
-    rows = data.rows;
+    /* 服务端只返回前 limit 行；returned 缺省时按全量兜底（旧服务端兼容） */
+    var returned = typeof data.returned === "number"
+      ? data.returned : data.rows.length;
+    rows = data.rows.slice(0, returned);
     times = data.times;
     nFrames = data.n_frames;
     totalPairs = data.total_pairs;
@@ -400,7 +408,10 @@
     resetHover();
     resetWindow();
     updateScrollHeight();
-    info.textContent = rows.length + " / " + data.total_pairs + " pairs";
+    info.textContent = data.matched === undefined
+      ? rows.length + " / " + data.total_pairs + " pairs"
+      : rows.length + " of " + data.matched + " matched / " +
+        data.total_pairs + " pairs";
     resize();
     if (nFrames > 0) {
       loadFrame(initialFrame());
