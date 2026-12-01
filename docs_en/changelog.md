@@ -10,7 +10,7 @@
 
 ### Web Exports and Matrix Row Limit
 
-- pair page: new CSV (per-frame data) and PNG (curve chart) exports; the 3D dock header gains a screenshot of the current view as PNG
+- pair page: new CSV (per-frame data) and PNG (curve chart) exports
 - type page: new `xvg/xpm (zip)` — a single-type export archive from the same code path as the CLI `dii export`
 - matrix: new `rows` cap (default 200; choices 100/200/500/1000/all) and `limit`/`offset`/`matched` fields on `/api/matrix`; the server still filters and sorts every row before slicing
 
@@ -18,17 +18,21 @@
 
 - overview datasets support reload (re-parse the h5 files and discard that dataset's old 3D structure)
 - parameter reuse from the type page's run provenance and from the job page (`/run?h5=` / `?job=`; failed and cancelled jobs can be reused too)
-- the 3D dock supports frame-by-frame play/pause with 0.5×/1×/2.5× speed (looping; stops automatically on drag, page hide, or page switch)
 - hot-spot type chips drill down to a type page filtered by residue; ambiguous same-type multiple-h5 cases fall back to plain text
 - Web-downloaded CSVs prefix `'` to formula-dangerous prefixes (`= + - @`, tab, CR)
 
 ### Web Review Fixes
 
 - fixed the structure form / browse buttons breaking after pjax page changes (now delegated at document level)
-- structure playback and screenshots are enabled only after the trajectory loads successfully; screenshots gain a 10 s timeout and concurrency protection
-- Mol*'s built-in animation controls are disabled so they cannot rewrite frames alongside the custom frame-by-frame playback
 - exports gain a size cap (> 20 million pair-frames returns 413); zip member names are sanitized and conflicting metric names get a `metric_` prefix
 - the matrix API returns 422 for negative `limit`/`offset`
+
+### Web Native Controls and PNG Fixes
+
+- curve PNG export now uses Plotly's official `downloadImage`, and the CSP allows `blob:` images (fixes `[object Event]`)
+- 3D playback/speed/screenshots are back on Mol*'s native controls/panels; the custom buttons and implementation are removed
+- server-side folder browser: `use this folder` still works with the current path when listing fails, no longer permanently greyed out
+- PNG error messages dismiss automatically after 4 s instead of staying pinned
 
 ## v0.2.0 (2026-11-29)
 

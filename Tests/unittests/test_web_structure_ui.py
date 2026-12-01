@@ -206,6 +206,15 @@ class TestServerFilePicker:
         assert 'id="filepickModal"' in html
         assert "/static/filepick.js" in html
 
+    def test_folder_use_button_not_gated_on_listing(self):
+        """listing 失败仍可用当前路径：folder 按钮只看 loading，不看 listed。"""
+        text = FILEPICK_JS.read_text(encoding="utf-8")
+        update = _function_body(text, "updateControls")
+        assert "useFolderBtn.disabled = state.loading;" in update
+        assert "state.loading || !state.listed" not in update
+        assert "pick(state.path)" in _function_body(text, "ensureFolderButton")
+        assert "NO_FOLDER_TEXT" in _function_body(text, "pick")
+
 
 # ============================================================
 # 静态资源（原生轨迹 / 零重建 / 棍棒基团）
@@ -442,9 +451,9 @@ class TestNativeTrajectoryScript:
 
     def test_script_polls_native_trajectory_controls(self):
         text = _structure_js()
-        # 原生播放/动画控件关闭：自定义播放是唯一写者；轮询仍用于读取 TrajectoryInfo
-        assert "viewportShowTrajectoryControls: false" in text
-        assert "viewportShowAnimation: false" in text
+        # 原生播放/动画控件启用（不自定义）：轮询仍用于读取 TrajectoryInfo
+        assert "viewportShowTrajectoryControls: true" in text
+        assert "viewportShowAnimation: true" in text
         assert "FRAME_POLL_MS = 150" in text
         assert "TrajectoryInfo" in text
         assert "setInterval(pollFrame, FRAME_POLL_MS)" in text
@@ -552,8 +561,7 @@ class TestNativeTrajectoryScript:
         assert "collapseRightPanel: false" in text
         assert "viewportShowControls: true" in text
         assert "viewportShowSettings: true" in text
-        # 原生轨迹播放控件关闭：播放由坞头自定义控件负责（避免两个写者改 model 帧）
-        assert "viewportShowTrajectoryControls: false" in text
+        assert "viewportShowTrajectoryControls: true" in text
 
     def test_script_has_no_self_made_toggle_logic(self):
         """自造的 controls/sequence 开关逻辑必须全部删除，不主动改 Mol* tab。"""
@@ -656,62 +664,22 @@ class TestGroupLegendAndCss:
 
 
 # ============================================================
-# 3D 截图导出（坞头 PNG 按钮 → Mol* viewportScreenshot）
+# 原生 3D 控件：不再自造截图/播放按钮
 # ============================================================
 
 
-class TestScreenshotExport:
-    def test_dock_head_has_screenshot_button(self, client):
+class TestNativeViewerControls:
+    def test_dock_head_has_no_custom_screenshot_controls(self, client):
         html = _page(client)
-        assert 'id="downloadStructurePng"' in html
-        button = re.search(r'<button[^>]*id="downloadStructurePng"[^>]*>',
-                           html)
-        assert button, "screenshot button missing"
-        assert "disabled" in button.group(0)
+        assert 'id="downloadStructurePng"' not in html
         assert "<h2>3D structure</h2>" in html
 
-    def test_script_wires_viewport_screenshot(self):
+    def test_script_has_no_custom_screenshot_code(self):
         text = _structure_js()
-        assert 'getElementById("downloadStructurePng")' in text
-        assert "viewportScreenshot" in text
-        assert 'toDataURL("image/png")' in text
-        assert "getPreview(task, SCREENSHOT_SIZE)" in text
-        assert "dii-structure.png" in text
-
-    def test_screenshot_enabled_only_after_structure_loaded(self):
-        init = _function_body(_structure_js(), "initViewer")
-        assert "ready = true;" in init
-        assert "enableScreenshot(true)" not in init
-        load = _function_body(_structure_js(), "loadScene")
-        assert "enableScreenshot(!!structureRef);" in load
-        helper = _function_body(_structure_js(), "enableScreenshot")
-        assert "screenshotButton.disabled = !enabled" in helper
-
-    def test_screenshot_disabled_on_failure_and_detach(self):
-        assert "enableScreenshot(false);" in _function_body(
-            _structure_js(), "resetStructureState")
-        assert "enableScreenshot(false);" in _function_body(
-            _structure_js(), "detach")
-
-    def test_screenshot_requires_structure_and_ignores_repeat_clicks(self):
-        body = _function_body(_structure_js(), "downloadScreenshot")
-        assert "if (screenshotBusy) return;" in body
-        assert body.index("if (screenshotBusy) return;") < body.index(
-            "if (!structureRef)")
-        assert "screenshotBusy = true;" in body
-        assert "screenshotBusy = false;" in body
-
-
-    def test_screenshot_timeout_resets_busy_and_skips_save(self):
-        text = _structure_js()
-        assert "var SCREENSHOT_TIMEOUT_MS = 10000;" in text
-        body = _function_body(text, "downloadScreenshot")
-        assert "timedOut = true;" in body
-        assert 'notifyError("3D screenshot timed out")' in body
-        assert "clearTimeout(timer);" in body
-        assert "if (!timedOut) screenshotBusy = false;" in body
-        # 超时后才 resolve 的任务不得再保存图片
-        assert body.index("if (timedOut) return;") < body.index("saveDataUrl(")
+        for token in ("downloadScreenshot", "screenshotBusy",
+                      "SCREENSHOT_SIZE", "SCREENSHOT_TIMEOUT_MS",
+                      "viewportScreenshot", "dii-structure.png"):
+            assert token not in text, token
 
 
 # ============================================================
@@ -741,13 +709,7 @@ class TestStructureFormLiveDom:
         assert 'document.getElementById("trajectoryInput")' in fmt
 
 
-class TestNativePlaybackControlsOff:
-    def test_native_animation_and_trajectory_controls_disabled(self):
-        text = _structure_js()
-        assert "viewportShowAnimation: false" in text
-        assert "viewportShowTrajectoryControls: false" in text
-        assert "自定义控件" in text or "两个写者" in text
-
+class TestChipHover:
     def test_css_chip_hover_has_no_underline(self):
         text = APP_CSS.read_text(encoding="utf-8")
         assert ".chip:hover { text-decoration: none; }" in text

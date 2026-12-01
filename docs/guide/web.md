@@ -187,7 +187,7 @@ metadata 面板显示 h5 路径、类型、pairs/frames、时间范围、指标�
 
 点击矩阵、聚合表或帧检查器中的 pair 进入单对页。页面先给出 3D 结构区，随后是 summary、groups、指标曲线与逐帧明细。
 
-曲线 panel 的标题栏提供 `CSV` 与 `PNG`：`CSV` 下载当前 pair 的逐帧数据（`GET /download/pair-csv/<type>/<idx>`，列为 `frame,time_ps,existence,<数值指标...>`，π-堆积额外含 `stacking_type`；原始逐帧、不下采样，NaN 为空），`PNG` 把当前曲线图导出为图片；3D 坞头部的 `PNG` 把 Mol\* 当前视角截图保存为 `dii-structure.png`（长边 2048 px）。
+曲线 panel 的标题栏提供 `CSV` 与 `PNG`：`CSV` 下载当前 pair 的逐帧数据（`GET /download/pair-csv/<type>/<idx>`，列为 `frame,time_ps,existence,<数值指标...>`，π-堆积额外含 `stacking_type`；原始逐帧、不下采样，NaN 为空），`PNG` 由 Plotly 在浏览器内导出当前曲线图图片。
 
 ### 结构来源
 
@@ -207,7 +207,7 @@ metadata 面板显示 h5 路径、类型、pairs/frames、时间范围、指标�
 - 基团之间的虚线连接**基团几何中心**（水桥三组会画两段），并显示 pair 标签/距离；
 - 背景中的大量水分子不绘制；只有相互作用本身涉及的基团会被强调，水桥中的桥接水作为基团出现；
 - `existence` 向量条按帧显示存在性，π-堆积对同时按 P/T 分色；可用鼠标或左右方向键切换帧。
-- 3D 坞头部提供 `▶` / `❚❚` 与速度选择 `0.5×` / `1×` / `2.5×`：从当前帧开始逐帧循环播放；拖动 existence 条、页面隐藏（切到其他标签页）、切页或结构卸载时自动停止；只有单帧或尚未载入结构时按钮禁用。Mol\* 原生动画控件已关闭，播放只由坞头按钮控制。
+- 3D 的播放、倍速与截图使用 Mol* 原生控件/面板（视口与右侧 Controls），本页不额外提供自定义按钮。
 
 ### 帧切换与页面跳转
 

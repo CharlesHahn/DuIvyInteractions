@@ -129,14 +129,14 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
         "connect-src 'self'"),
 }
 # Mol* viewer bundle 在加载期使用 new Function；仅 3D 页需要 'unsafe-eval'。
 # Mol* 内置 WASM 以 base64 data: URL 经 fetch 载入 → connect-src 需放行 data:。
 STRUCTURE_CSP = (
     "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
     "connect-src 'self' data:")
 # 静态资源必须每次使用前向服务器校验：/static/* 由 StaticFiles 提供 ETag 与
 # Last-Modified，未变更时回 304；若缺此头，浏览器启发式缓存会长期沿用旧 JS。

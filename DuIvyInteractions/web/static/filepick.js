@@ -103,7 +103,7 @@
     useBtn.classList.toggle("hidden", dir);
     if (useFolderBtn) {
       useFolderBtn.classList.toggle("hidden", !dir);
-      useFolderBtn.disabled = state.loading || !state.listed;
+      useFolderBtn.disabled = state.loading;
     }
   }
   function pick(path) {

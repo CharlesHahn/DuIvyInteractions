@@ -53,27 +53,24 @@
   }
 
   function downloadChartPng() {
-    if (typeof Plotly === "undefined" || typeof Plotly.toImage !== "function") {
+    if (typeof Plotly === "undefined" ||
+        typeof Plotly.downloadImage !== "function") {
       toast("PNG export is unavailable: Plotly is not loaded");
       return;
     }
-    Plotly.toImage(chart, {format: "png", width: 1200, height: 480})
-      .then(function (url) {
-        saveDataUrl(url, "dii-pair.png");
-      })
-      .catch(function (error) {
+    /* 官方下载 API：内部走 toImage，由 Plotly 自己触发浏览器下载 */
+    var pending = Plotly.downloadImage(chart, {
+      format: "png",
+      filename: "dii-pair",
+      width: 1200,
+      height: 480
+    });
+    if (pending && typeof pending.catch === "function") {
+      pending.catch(function (error) {
         toast("PNG export failed: " + (error && error.message
           ? error.message : error));
       });
-  }
-
-  function saveDataUrl(url, filename) {
-    var link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    }
   }
 
   function renderFrames() {
@@ -322,6 +319,7 @@
   }
 
   function toast(text) {
-    if (typeof window.showToast === "function") window.showToast(text, true);
+    /* 不带 sticky：base.html 的 showToast 默认 4s 自动消失 */
+    if (typeof window.showToast === "function") window.showToast(text);
   }
 })();

@@ -187,7 +187,7 @@ The aggregate table lists each pair's occupancy, numeric-metric mean/std, string
 
 Click a pair in the matrix, aggregate table, or frame inspector to open the pair page. The page starts with the 3D structure area, followed by summary, groups, metric curves, and the per-frame table.
 
-The metric-curve panel's title bar offers `CSV` and `PNG`: `CSV` downloads the current pair's per-frame data (`GET /download/pair-csv/<type>/<idx>`; columns `frame,time_ps,existence,<numeric metrics...>`, plus `stacking_type` for π-stacking; raw per-frame values, no downsampling, NaN left empty), and `PNG` exports the current curve chart; the `PNG` button in the 3D dock header saves a screenshot of the current Mol\* view as `dii-structure.png` (2048 px on the long edge).
+The metric-curve panel's title bar offers `CSV` and `PNG`: `CSV` downloads the current pair's per-frame data (`GET /download/pair-csv/<type>/<idx>`; columns `frame,time_ps,existence,<numeric metrics...>`, plus `stacking_type` for π-stacking; raw per-frame values, no downsampling, NaN left empty), and `PNG` exports the current curve chart from the browser via Plotly.
 
 ### Structure Source
 
@@ -207,7 +207,7 @@ The topology and trajectory should match the inputs that produced the h5. The 3D
 - dashed lines connect **group geometric centers** (a water bridge with three groups draws two segments) and show the pair label/distance;
 - bulk background water is not drawn; only groups involved in the interaction are emphasized, and a bridging water in a water bridge appears as one of those groups;
 - the `existence` vector bar shows per-frame existence and, for π-stacking pairs, P/T coloring; use the mouse or the left/right arrow keys to change frames.
-- the 3D dock header provides `▶` / `❚❚` and a speed selector `0.5×` / `1×` / `2.5×`: playback runs frame by frame from the current frame and loops; it stops automatically when the existence bar is dragged, the page is hidden (switching browser tabs), the page changes, or the structure is unloaded; the button is disabled when there is only one frame or no loaded structure. Mol\*'s built-in animation controls are disabled, so playback is controlled only by the dock buttons.
+- 3D playback, speed, and screenshots use Mol\*'s native controls/panels (the viewport and the right-hand Controls); this page adds no custom buttons.
 
 ### Frame Switching and Page Navigation
 

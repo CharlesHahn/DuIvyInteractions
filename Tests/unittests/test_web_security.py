@@ -13,6 +13,8 @@ from DuIvyInteractions.web import app as web_app
 from DuIvyInteractions.web.fsbrowse import ROOT_ERROR, confine, list_directory
 
 TOKEN = "s3cr3t-token"
+A_H5_DIR = Path(__file__).resolve().parents[2] / "Tests" / "interaction_h5data"
+REAL_TYPE = "hydrogen_bond"
 UNSUPPORTED = "unsupported path (expect a directory or .h5 file)"
 FAIL_TEXT = "too many failed attempts"
 SECURITY_HEADERS = {
@@ -21,7 +23,7 @@ SECURITY_HEADERS = {
     "referrer-policy": "no-referrer",
     "content-security-policy": (
         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
         "connect-src 'self'"),
 }
 
@@ -458,6 +460,23 @@ class TestSecurityHeaders:
         resp = client.get("/")
         assert resp.status_code == 403
         _assert_security_headers(resp)
+
+    def test_pages_allow_blob_images(self):
+        client = _client()
+        client.post("/select", data={"path": str(A_H5_DIR)})
+        for url in ("/", f"/pair/{REAL_TYPE}/0", "/residues"):
+            csp = client.get(url).headers["content-security-policy"]
+            assert "img-src 'self' data: blob:" in csp, url
+
+    def test_3d_page_allows_blob_images_and_wasm(self):
+        client = _client()
+        client.post("/select", data={"path": str(A_H5_DIR)})
+        csp = client.get(f"/pair/{REAL_TYPE}/0",
+                         params={"view": "3d"}).headers[
+                             "content-security-policy"]
+        assert "img-src 'self' data: blob:" in csp
+        assert "'unsafe-eval'" in csp
+        assert "connect-src 'self' data:" in csp
 
     def test_csp_allows_inline_scripts(self):
         csp = _client().get("/").headers["content-security-policy"]

@@ -19,9 +19,6 @@
   var existenceBar = document.getElementById("existenceBar");
   var statusEl = document.getElementById("structureStatus");
   var groupLegendEl = document.getElementById("groupLegend");
-  var screenshotButton = document.getElementById("downloadStructurePng");
-  var playButton = document.getElementById("playFrames");
-  var playSpeed = document.getElementById("playSpeed");
 
   var TOPOLOGY_URL = "/api/structure/topology";
   var TRAJECTORY_URL = "/api/structure/trajectory";
@@ -70,17 +67,12 @@
   var LINE_SIZE = 0.06;
   var DEBOUNCE_MS = 60;             /* 滑块拖动到换帧的防抖 */
   var FRAME_POLL_MS = 150;          /* 轮询 Mol* 原生轨迹控件的当前帧 */
-  var PLAY_FRAME_MS = 200;          /* 帧播放默认间隔（与坞头速度 select 的 1× 一致） */
-  var PLAY_LABEL = "▶";
-  var PAUSE_LABEL = "❚❚";
   /* loadTrajectory resolve 与 hierarchy 更新之间存在竞态：轮询等结构树出现 */
   var STRUCTURE_WAIT_INTERVAL_MS = 100;
   var STRUCTURE_WAIT_TIMEOUT_MS = 5000;
   var DIAGNOSTIC_HEAD_CHARS = 40;    /* 诊断信息里展示的拓扑开头字符数 */
   var FRAME_PARAM = "frame";        /* 地址栏帧号参数（视图之间贯通） */
   var NOTIFY_HIDE_MS = 6000;        /* 坞外错误 toast 的自动隐藏时间 */
-  var SCREENSHOT_SIZE = 2048;       /* 3D 截图的长边像素 */
-  var SCREENSHOT_TIMEOUT_MS = 10000; /* 截图超时：Mol* 任务挂死时不永久占用按钮 */
 
   var TAG_POLYMER = "dii-polymer";
   var TAG_LIGAND = "dii-ligand";
@@ -125,10 +117,9 @@
     viewportShowControls: true,
     viewportShowSettings: true,
     viewportShowSelectionMode: false,
-    /* 原生动画/播放控件关闭：帧播放由坞头的自定义控件负责，
-       避免 Mol* 原生播放与自定义播放同时改 model 帧（两个写者） */
-    viewportShowAnimation: false,
-    viewportShowTrajectoryControls: false
+    /* 原生动画/播放按钮（轨迹逐帧播放）：Mol* 默认开启，显式打开 */
+    viewportShowAnimation: true,
+    viewportShowTrajectoryControls: true
   };
 
   var viewer = null;
@@ -156,9 +147,6 @@
   var pendingTimer = null;
   var pollTimer = null;
   var dragging = false;         /* existence 条按住拖动中 */
-  var playing = false;          /* 帧播放中 */
-  var playTimer = null;         /* 帧播放的 setTimeout 句柄 */
-  var screenshotBusy = false;   /* 3D 截图进行中：忽略重复点击 */
 
   function setStatus(text, isError) {
     if (!statusEl) return;
@@ -471,8 +459,6 @@
       .then(function () {
         /* 整条链成功后才登记指纹：失败残留会让下次 attach 误判 same */
         currentStructure = structureKey(cfg);
-        enableScreenshot(!!structureRef);
-        enablePlayback(!!structureRef && frameLimit() > 1);
         var hasError = failures > 0 || !!interactionError;
         setStatus(statusText(), hasError);
         reportEmptyResidues();
@@ -485,9 +471,6 @@
 
   /* 载入失败：清掉指纹与场景引用，避免下次 attach 复用坏场景 */
   function resetStructureState() {
-    stopPlay();
-    enablePlayback(false);
-    enableScreenshot(false);
     currentStructure = {key: "", version: "", topology: "", trajectory: ""};
     structureRef = null;
     trajectory = null;
@@ -1273,7 +1256,6 @@
   /* 切 pair：只换残基棍棒/测量/帧数据；卡通+配体背景与 structure/trajectory
      均常驻不重建。payload = GET /api/pair/{type}/{idx} 的 JSON。 */
   function updatePair(payload) {
-    stopPlay();
     var next = payload || {};
     if (next.structure_mismatch) {
       /* 不再假装 reload：先清掉上一 pair 的棍棒/测量，只保留"未更新"的事实 */
@@ -1472,8 +1454,6 @@
         result = Promise.resolve({ attached: false, reloaded: false });
       } else if (same) {
         frame = clampFrame(config.frame || frame);
-        enableScreenshot(!!structureRef);
-        enablePlayback(!!structureRef && frameLimit() > 1);
         renderExistence(cfg.existence || [], cfg.pt_types || []);
         updateFrameRange();
         renderTypeLegend(cfg.pt_types || []);
@@ -1502,9 +1482,6 @@
 
   /* 移回 body 末尾并保持 hidden；viewer/trajectory 不销毁、不重置 */
   function detach() {
-    stopPlay();
-    enablePlayback(false);
-    enableScreenshot(false);
     var dock = document.getElementById("viewerDock");
     if (!dock) return;
     dock.hidden = true;
@@ -1608,59 +1585,9 @@
     pollTimer = setInterval(pollFrame, FRAME_POLL_MS);
   }
 
-  /* ---------------- 帧播放（坞头 ▶ 按钮，递归 setTimeout 循环） ---------------- */
-
-  function playIntervalMs() {
-    var value = playSpeed ? parseInt(playSpeed.value, 10) : NaN;
-    return value > 0 ? value : PLAY_FRAME_MS;
-  }
-
-  function enablePlayback(enabled) {
-    if (playButton) playButton.disabled = !enabled;
-  }
-
-  function startPlay() {
-    if (playing || !structureRef || !ready || frameLimit() <= 1) return;
-    playing = true;
-    if (playButton) playButton.textContent = PAUSE_LABEL;
-    schedulePlay();
-  }
-
-  /* 递归排下一帧：等 selectFrame 落地再排，避免快速连发覆盖 Mol* 变换 */
-  function schedulePlay() {
-    if (!playing) return;
-    if (playTimer) clearTimeout(playTimer);
-    playTimer = setTimeout(function () {
-      playTimer = null;
-      if (!playing) return;
-      var limit = frameLimit();
-      var next = limit ? (frame + 1) % limit : 0;
-      selectFrame(next).then(function () {
-        schedulePlay();
-      }, function () {
-        stopPlay();
-      });
-    }, playIntervalMs());
-  }
-
-  function stopPlay() {
-    playing = false;
-    if (playTimer) {
-      clearTimeout(playTimer);
-      playTimer = null;
-    }
-    if (playButton) playButton.textContent = PLAY_LABEL;
-  }
-
-  function togglePlay() {
-    if (playing) stopPlay();
-    else startPlay();
-  }
-
   /* ---------------- existence 条即进度条：指针拖动/点选 + 键盘 ---------------- */
 
   function requestFrame(value) {
-    stopPlay();
     frame = clampFrame(value);
     highlightFrame(frame);
     updateFrameLabel(frame);
@@ -1682,7 +1609,6 @@
 
   function onPointerDown(event) {
     if (!ready || !frameLimit()) return;
-    stopPlay();
     dragging = true;
     if (existenceBar.setPointerCapture) {
       existenceBar.setPointerCapture(event.pointerId);
@@ -1796,66 +1722,6 @@
       if (openButton) openButton.disabled = false;
       setStatus(error.message, true);
     });
-  }
-
-  /* ---------------- 3D 截图：Mol* viewport → PNG 下载 ---------------- */
-
-  function enableScreenshot(enabled) {
-    if (screenshotButton) screenshotButton.disabled = !enabled;
-  }
-
-  function downloadScreenshot() {
-    if (screenshotBusy) return;
-    if (!structureRef) {
-      notifyError("3D screenshot is not available");
-      return;
-    }
-    var helpers = viewer && viewer.plugin && viewer.plugin.helpers;
-    var screenshot = helpers && helpers.viewportScreenshot;
-    if (!viewer || !screenshot ||
-        typeof screenshot.getPreview !== "function") {
-      notifyError("3D screenshot is not available");
-      return;
-    }
-    screenshotBusy = true;
-    var timedOut = false;
-    var timer = setTimeout(function () {
-      timedOut = true;
-      screenshotBusy = false;
-      notifyError("3D screenshot timed out");
-    }, SCREENSHOT_TIMEOUT_MS);
-    viewer.plugin.runTask(function (task) {
-      return screenshot.getPreview(task, SCREENSHOT_SIZE);
-    }).then(function (image) {
-      /* 超时后任务才 resolve：不得再保存图片 */
-      if (timedOut) return;
-      clearTimeout(timer);
-      if (!image || !image.canvas ||
-          typeof image.canvas.toDataURL !== "function") {
-        notifyError("3D screenshot is empty");
-        return;
-      }
-      saveDataUrl(image.canvas.toDataURL("image/png"),
-        "dii-structure.png");
-    }).catch(function (error) {
-      if (timedOut) return;
-      clearTimeout(timer);
-      notifyError("3D screenshot failed: " + (error && error.message
-        ? error.message : error));
-    }).then(function () {
-      clearTimeout(timer);
-      /* 超时分支已复位 busy；这里不能再复位，避免清掉后续新截图的状态 */
-      if (!timedOut) screenshotBusy = false;
-    });
-  }
-
-  function saveDataUrl(url, filename) {
-    var link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
   }
 
   /* ---------------- 自动载入 h5 记录的拓扑/轨迹 ---------------- */
@@ -2039,22 +1905,8 @@
     if (!button) return;
     onBrowseClick({ currentTarget: button, target: button });
   });
-  if (screenshotButton) {
-    screenshotButton.addEventListener("click", downloadScreenshot);
-  }
-  if (playButton) playButton.addEventListener("click", togglePlay);
-  if (playSpeed) {
-    playSpeed.addEventListener("change", function () {
-      /* 播放中改速度：按新间隔立即重排下一帧 */
-      if (playing) schedulePlay();
-    });
-  }
   document.addEventListener("visibilitychange", function () {
-    if (document.hidden) {
-      stopPlay();
-      return;
-    }
-    pollFrame();
+    if (!document.hidden) pollFrame();
   });
 
   /* ---------------- 挂载入口：幂等，外层可在切 pair 时复用同一 viewer ---------------- */

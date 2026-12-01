@@ -96,16 +96,7 @@
   <div class="panel">
     <div class="structure-viewer-head">
       <h2>3D structure</h2>
-      <div class="actions">
-        <button class="btn btn-sm" id="downloadStructurePng" type="button" disabled>PNG</button>
-        <button class="btn btn-sm" id="playFrames" type="button" disabled title="play frames">▶</button>
-        <select id="playSpeed" class="btn btn-sm" aria-label="playback speed">
-          <option value="400">0.5×</option>
-          <option value="200" selected>1×</option>
-          <option value="80">2.5×</option>
-        </select>
-        <span class="muted structure-atoms">{% if has_structure | default(false) %}{{ n_atoms | default(0) }} atoms{% else %}structure not selected{% endif %}</span>
-      </div>
+      <span class="muted structure-atoms">{% if has_structure | default(false) %}{{ n_atoms | default(0) }} atoms{% else %}structure not selected{% endif %}</span>
     </div>
     <div id="molstarViewer" class="structure-viewer"></div>
     <div class="structure-frame-row">

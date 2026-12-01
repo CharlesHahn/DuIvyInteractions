@@ -54,9 +54,10 @@ def test_template_uses_urlencoded_type_and_idx():
 
 def test_pair_js_exports_chart_png():
     source = PAIR_JS.read_text(encoding="utf-8")
-    assert 'Plotly.toImage(chart, {format: "png",' in source
-    assert "dii-pair.png" in source
-    assert "link.download = filename" in _function_body("saveDataUrl")
+    assert "Plotly.downloadImage(chart, {" in source
+    assert 'filename: "dii-pair"' in source
+    assert 'format: "png"' in source
+    assert "saveDataUrl" not in source
     assert "downloadChartPng" in _function_body("bindChartDownload")
 
 
@@ -71,5 +72,12 @@ def test_png_export_reports_errors_with_toast():
     """Plotly 缺失/导出失败必须给用户可见反馈（toast），不能只 console.warn。"""
     body = _function_body("downloadChartPng")
     assert "toast(" in body
-    assert 'Plotly.toImage(chart' in body
+    assert "Plotly.downloadImage" in body
     assert 'console.warn("[dii] Plotly is unavailable' not in body
+
+
+def test_png_export_toast_is_not_sticky():
+    """错误提示不能常驻：showToast 不带 sticky，4s 自动消失。"""
+    body = _function_body("toast")
+    assert "window.showToast(text);" in body
+    assert "showToast(text, true)" not in body

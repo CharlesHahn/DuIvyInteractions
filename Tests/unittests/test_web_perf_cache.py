@@ -168,9 +168,7 @@ def test_poll_frame_pauses_when_hidden_or_dock_hidden():
     assert 'document.getElementById("viewerDock")' in body
     assert "if (!dock || dock.hidden) return;" in body
     assert 'document.addEventListener("visibilitychange"' in _script()
-    assert "if (document.hidden) {" in _script()
-    assert "stopPlay();" in _script()
-    assert "pollFrame();" in _script()
+    assert "if (!document.hidden) pollFrame();" in _script()
 
 
 def test_css_has_routing_progress_bar():
