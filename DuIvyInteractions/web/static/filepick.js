@@ -7,7 +7,6 @@
   var KIND_FILE = "file", KIND_DIR = "dir";
   var TITLE_FILE = "select structure file";
   var TITLE_DIR = "select output folder";
-  var USE_FOLDER_TEXT = "use this folder";
   var NO_FOLDER_TEXT = "select a folder first";
   var SUFFIXES = [".tpr", ".xtc", ".trr", ".gro", ".pdb", ".dcd", ".nc",
     ".itp", ".psf", ".prmtop", ".parm7", ".mol2"];
@@ -80,23 +79,9 @@
     }
     return ENDPOINT + encodeURIComponent(path);
   }
-  function ensureFolderButton() {
-    if (useFolderBtn) return useFolderBtn;
-    var foot = useBtn.parentNode;
-    if (!foot) return null;
-    useFolderBtn = el("button", "btn btn-sm", USE_FOLDER_TEXT);
-    useFolderBtn.type = "button";
-    useFolderBtn.id = "filepickUseFolder";
-    useFolderBtn.addEventListener("click", function () {
-      pick(pathInput.value.trim());
-    });
-    foot.insertBefore(useFolderBtn, useBtn);
-    return useFolderBtn;
-  }
   function applyMode() {
     var dir = state.kind === KIND_DIR;
     if (titleEl) titleEl.textContent = dir ? TITLE_DIR : TITLE_FILE;
-    if (dir) ensureFolderButton();
     if (useFolderBtn) useFolderBtn.classList.toggle("hidden", !dir);
   }
   function updateControls() {
@@ -222,12 +207,20 @@
   modal.addEventListener("click", function (event) {
     if (event.target === modal) closeModal();
   });
-  document.addEventListener("keydown", function (event) {
-    var escape = event.key === ESCAPE_KEY || event.keyCode === ESCAPE_CODE;
-    if (!escape || modal.classList.contains("hidden")) return;
-    event.preventDefault();
-    closeModal();
-  });
+  window.__diiFilepickClose = closeModal;
+  if (!window.__diiFilepickKeyBound) {
+    window.__diiFilepickKeyBound = true;
+    document.addEventListener("keydown", function (event) {
+      var escape = event.key === ESCAPE_KEY || event.keyCode === ESCAPE_CODE;
+      if (!escape) return;
+      var live = document.getElementById("filepickModal");
+      if (!live || live.classList.contains("hidden")) return;
+      event.preventDefault();
+      if (typeof window.__diiFilepickClose === "function") {
+        window.__diiFilepickClose();
+      }
+    });
+  }
   updateControls();
   window.DiiFilePick = {open: open};
 })();

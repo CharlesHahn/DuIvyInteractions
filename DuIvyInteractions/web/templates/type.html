@@ -15,7 +15,7 @@
   </div>
   <div class="actions">
     <a class="btn btn-sm" href="/download/csv/{{ type | urlencode }}?search={{ search | urlencode }}&sort_by={{ sort_by | urlencode }}&sort_dir={{ sort_dir }}&min_occupancy={{ min_occupancy }}">CSV (all rows)</a>
-    {% if n_pairs and n_frames %}<a class="btn btn-sm" href="/download/export/{{ type | urlencode }}">xvg/xpm (zip)</a>{% endif %}
+    {% if n_pairs and n_frames %}<a class="btn btn-sm" href="/download/export/{{ type | urlencode }}" download title="download xvg/xpm archive">xvg/xpm (zip)</a>{% endif %}
   </div>
 </div>
 
@@ -162,7 +162,7 @@
     </table>
   </div>
   <div id="rowsMore" class="rows-more">
-    <button class="btn btn-sm" id="rowsMoreBtn">load more ({{ table.total - table.rows | length }} remaining)</button>
+    <button class="btn btn-sm" id="rowsMoreBtn">load more ({{ table.total - rows_offset - (table.rows | length) }} remaining)</button>
     <span id="rowsStatus" class="muted rows-status"></span>
   </div>
   {% else %}

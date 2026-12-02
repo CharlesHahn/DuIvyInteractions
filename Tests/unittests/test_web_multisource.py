@@ -373,43 +373,64 @@ class TestMergedRoutes:
 
 class TestNavContext:
 
-    def test_batches_context_for_multiple(self, loaded, first_dir,
-                                          second_dir):
+    def test_nav_has_types_and_active_type(self, loaded):
         _, state = loaded
         nav = web_app._nav(state, "hydrogen_bond")
-        assert set(nav) == {"types", "datasource", "ds_name", "batches",
-                            "active_type"}
-        assert [batch["name"] for batch in nav["batches"]] == \
-            ["first", "second"]
-        assert [batch["path"] for batch in nav["batches"]] == \
-            [str(first_dir.resolve()), str(second_dir.resolve())]
-        assert [batch["n_types"] for batch in nav["batches"]] == [2, 2]
-        assert nav["ds_name"] == "first +1"
+        assert set(nav) == {"types", "batches", "active_type"}
         assert nav["active_type"] == "hydrogen_bond"
         assert len(nav["types"]) == 4
-        assert " + " in nav["datasource"]
-
-    def test_single_batch_ds_name(self, make_client, first_dir):
-        client, state = make_client()
-        _select(client, first_dir)
-        nav = web_app._nav(state)
-        assert nav["ds_name"] == "first"
-        assert len(nav["batches"]) == 1
-        assert nav["batches"][0]["n_types"] == 2
-        assert nav["datasource"] == str(first_dir.resolve())
+        assert [b["name"] for b in nav["batches"]] == ["first", "second"]
 
     def test_empty_nav(self, make_client):
         _, state = make_client()
-        assert web_app._nav(state) == {
-            "types": [], "datasource": None, "ds_name": "",
-            "batches": [], "active_type": ""}
+        assert web_app._nav(state) == {"types": [], "batches": [],
+                                     "active_type": ""}
 
-    def test_nav_source_without_batches_keeps_old_keys(self):
+    def test_nav_source_without_batches(self):
         nav = web_app._nav_source("/tmp/out", [], "hydrogen_bond")
-        assert nav["ds_name"] == "out" and nav["batches"] == []
-        assert nav["datasource"] == "/tmp/out"
-        assert nav["active_type"] == "hydrogen_bond"
+        assert nav == {"types": [], "batches": [],
+                       "active_type": "hydrogen_bond"}
 
     def test_source_empty_state(self, make_client):
         _, state = make_client()
         assert web_app._source(state) == ("", [])
+
+
+def test_concurrent_batch_read_write_has_no_key_error():
+    import threading
+    from types import SimpleNamespace
+
+    from DuIvyInteractions.web import app as web_app
+
+    state = {"sources": [], "batch_items": {}, "items": [],
+             "structure": None, "structures": {},
+             "structure_lock": threading.RLock(),
+             "batch_lock": threading.RLock()}
+    item = ("hydrogen_bond", "/x/a.h5",
+            SimpleNamespace(interaction_type="hydrogen_bond"))
+    errors = []
+
+    def writer():
+        try:
+            for index in range(100):
+                web_app._add_batch(state, f"/batch-{index % 3}", [item])
+                web_app._remove_batch(state, f"/batch-{index % 3}")
+        except Exception as error:
+            errors.append(error)
+
+    def reader():
+        try:
+            for _ in range(300):
+                web_app._source(state)
+                web_app._batch_chunks(state)
+        except Exception as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=writer),
+               threading.Thread(target=reader),
+               threading.Thread(target=reader)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors

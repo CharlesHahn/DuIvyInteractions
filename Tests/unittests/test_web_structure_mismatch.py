@@ -177,12 +177,12 @@ def test_attach_switches_in_place_when_auto_attempt():
     body = _function_body("decideAttach")
     assert "config.auto_attempt" in body
     assert "config[AUTO_URL_KEY]" in body
-    assert "autoSwitchInPlace()" in body
+    assert "requestAutoStructure(" in body
     assert body.index("config.auto_attempt") < body.index("sameStructure")
 
 
 def test_auto_switch_in_place_control_flow():
-    body = _function_body("autoSwitchInPlace")
+    body = _function_body("requestAutoStructure")
     assert "setStatus(AUTO_LOADING_TEXT, false)" in body
     assert "fetch(cfg[AUTO_URL_KEY]" in body
     assert "autoRequestBody()" in body
@@ -214,12 +214,12 @@ class TestInPlaceSwitch:
         """跨结构已改整页 reload，写 DOM 的原地同步不再需要（S11）。"""
         text = _source()
         assert "syncSourcePanel" not in text
-        body = _function_body("autoSwitchInPlace")
+        body = _function_body("requestAutoStructure")
         assert "window.location.reload()" in body
         assert "syncSourcePanel" not in body
 
     def test_n_frames_is_defensive(self):
-        body = _function_body("autoSwitchInPlace")
+        body = _function_body("requestAutoStructure")
         assert "cfg.n_frames = payload.n_frames || cfg.n_frames;" in body
 
 class TestStatusTextStructure:
@@ -251,10 +251,10 @@ class TestMismatchDiagnostics:
 
     def test_auto_failure_detaches_and_reports(self):
         body = _function_body("decideAttach")
-        assert "autoSwitchInPlace();" in body
+        assert "requestAutoStructure(" in body
         assert "switching.then(" in body
         catch = body.index(".catch(function (error) {")
-        assert catch > body.index("autoSwitchInPlace();")
+        assert catch > body.index("requestAutoStructure(")
         tail = body[catch:]
         assert "detach();" in tail
         assert "notifyError(" in tail
@@ -305,12 +305,12 @@ class TestMismatchDiagnostics:
         assert "dock.hidden = false" not in branch
         assert 'setStatus("switching structure for this dataset…", false)' \
             in branch
-        assert "autoSwitchInPlace()" in branch
+        assert "requestAutoStructure(" in branch
         # auto 之外的正常 attach 路径仍要显示 dock
         normal = body[body.index("if (!dock || !slot)"):]
         assert "dock.hidden = false;" in normal
-        # autoSwitchInPlace 内部不得再显隐 dock（显隐只归 decideAttach 管）
-        assert "dock.hidden" not in _function_body("autoSwitchInPlace")
+        # requestAutoStructure 内部不得再显隐 dock（显隐只归 decideAttach 管）
+        assert "dock.hidden" not in _function_body("requestAutoStructure")
 
 
 
@@ -320,12 +320,7 @@ class TestErrorNotification:
     def test_notify_error_writes_status_and_toast(self):
         body = _function_body("notifyError")
         assert "setStatus(text, true)" in body
-        assert 'document.getElementById("toast")' in body
-        assert "toast.textContent = message" in body
-        assert 'toast.classList.remove("hidden")' in body
-        assert 'toast.classList.add("hidden")' in body
-        assert "setTimeout(" in body
-        assert "NOTIFY_HIDE_MS" in body
+        assert "window.showToast(text)" in body
         assert "innerHTML" not in body
 
     def test_notify_error_called_from_three_failure_paths(self):
@@ -334,7 +329,6 @@ class TestErrorNotification:
         decide = _function_body("decideAttach")
         assert 'notifyError("no structure for this dataset: ' in decide
         assert 'notifyError("no structure for this dataset (' in decide
-        assert "var NOTIFY_HIDE_MS = 6000;" in _source()
 
     def test_toast_sink_is_outside_the_dock(self):
         """#toast 必须在 #viewerDock 之外（detach 后仍可见）。"""

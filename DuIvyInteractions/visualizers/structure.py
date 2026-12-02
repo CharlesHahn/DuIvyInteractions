@@ -380,13 +380,6 @@ def _is_water_residue(residue: Any) -> bool:
     return str(residue.resname).strip().upper() in WATER_RESIDUES
 
 
-def involves_water(interaction: Any, idx: int) -> bool:
-    """该对相互作用是否与水相关（基团类型为 water，或类型为 water_bridge）。"""
-    if interaction.interaction_type == "water_bridge":
-        return True
-    return any(group.group_type == "water" for group in interaction.groups[idx])
-
-
 def group_label(interaction: Any, group: Any,
                 universe: Optional[Any] = None) -> str:
     """基团标签：h5 残基编号 + 基团类型，3D 编号不同时补 (PDB N)。"""
@@ -398,32 +391,6 @@ def group_label(interaction: Any, group: Any,
     if auth_id != group.residue_id:
         prefix += f" (PDB {auth_id})"
     return f"{prefix} · {group.group_type}"
-
-
-def group_atoms(interaction: Any, idx: int) -> List[List[int]]:
-    """该对每个基团的全局原子索引列表（按基团顺序）。"""
-    return [list(group.atom_indices) for group in interaction.groups[idx]]
-
-
-def contact_label(interaction: Any, idx: int,
-                  contact: Optional[Tuple[int, int]],
-                  universe: Optional[Any] = None) -> str:
-    """接触对标签：首末基团的基团标签(+原子名)，编号取 universe（若给出）。"""
-    groups = interaction.groups[idx]
-    if contact is None:
-        return (f"{group_label(interaction, groups[0], universe)} ┄ "
-                f"{group_label(interaction, groups[-1], universe)}")
-    return (f"{_atom_label(interaction, groups[0], contact[0], universe)} ┄ "
-            f"{_atom_label(interaction, groups[-1], contact[1], universe)}")
-
-
-def _atom_label(interaction: Any, group: Any, atom_index: int,
-                universe: Optional[Any] = None) -> str:
-    """基团标签 + 基团内第 atom_index 个原子的名字（越界时只到基团）。"""
-    label = group_label(interaction, group, universe)
-    if not 0 <= atom_index < len(group.atoms):
-        return label
-    return f"{label} {group.atoms[atom_index].atom_name}"
 
 
 def _wrapped_positions(universe: Any,

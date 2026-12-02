@@ -316,3 +316,26 @@ class TestGroupExpression:
         assert row["group_expression"] == row["residue_selector"]
         assert "b >" not in row["group_expression"]
         assert "name " not in row["group_expression"]
+
+
+def test_pair_and_panels_share_frame_count_when_structure_differs(
+        client, monkeypatch):
+    from DuIvyInteractions.web import app as web_app
+
+    fake = {"topology": "/x/t.tpr", "trajectory": "/x/t.xtc",
+            "n_frames": 50, "n_atoms": 100, "version": 1, "key": "k",
+            "universe": object()}
+    monkeypatch.setattr(web_app, "_structure_for", lambda state, path: fake)
+    monkeypatch.setattr(web_app, "_pair_run_meta", lambda path: None)
+    monkeypatch.setattr(web_app, "alignment_errors", lambda *args: [])
+    pair = _pair(client)
+    panels = client.get("/api/pair/hydrogen_bond/0/panels").json()
+    assert pair["structure_mismatch"] is True
+    assert pair["n_frames"] == 101
+    assert panels["data"]["structure_mismatch"] is True
+    assert panels["data"]["n_frames"] == pair["n_frames"] == 101
+
+
+def test_normal_pair_is_not_mismatched(client):
+    pair = _pair(client)
+    assert pair["structure_mismatch"] is False

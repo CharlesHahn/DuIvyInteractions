@@ -72,7 +72,6 @@
   var STRUCTURE_WAIT_TIMEOUT_MS = 5000;
   var DIAGNOSTIC_HEAD_CHARS = 40;    /* 诊断信息里展示的拓扑开头字符数 */
   var FRAME_PARAM = "frame";        /* 地址栏帧号参数（视图之间贯通） */
-  var NOTIFY_HIDE_MS = 6000;        /* 坞外错误 toast 的自动隐藏时间 */
 
   var TAG_POLYMER = "dii-polymer";
   var TAG_LIGAND = "dii-ligand";
@@ -137,7 +136,6 @@
   var backgroundRefs = [];      /* 卡通/配体/离子背景组件 ref（updatePair 一并重建） */
   var mounted = false;          /* mount 幂等标记 */
   var initializing = false;     /* Viewer.create 进行中：mount 重入不得再建 */
-  var notifyTimer = null;       /* 坞外错误 toast 的隐藏定时器 */
   var currentStructure = { key: "", version: "", topology: "", trajectory: "" };  /* 已载入结构指纹 */
   var focusPath = "";           /* 状态栏：focus: residues|residues-each|structure */
   var measureSeq = 0;
@@ -154,20 +152,10 @@
     statusEl.className = isError ? STATUS_ERROR_CLASS : STATUS_CLASS;
   }
 
-  /* 坞隐藏后坞内状态栏不可见：错误同时冒泡到坞外的全局 #toast */
+  /* 坞隐藏后坞内状态栏不可见：错误同时冒泡到坞外的全局 toast（4s 自动消失） */
   function notifyError(text) {
     setStatus(text, true);
-    var toast = document.getElementById("toast");
-    if (!toast) return;
-    var message = String(text || "");
-    toast.textContent = message;
-    toast.classList.remove("hidden");
-    if (notifyTimer) clearTimeout(notifyTimer);
-    notifyTimer = setTimeout(function () {
-      notifyTimer = null;
-      /* 期间若被别的 toast 覆盖，不要把它一起隐藏 */
-      if (toast.textContent === message) toast.classList.add("hidden");
-    }, NOTIFY_HIDE_MS);
+    if (typeof window.showToast === "function") window.showToast(text);
   }
 
   function noteFailure(label, error) {
@@ -1242,6 +1230,7 @@
   }
 
   function clearMeasurements() {
+    measureSeq += 1;
     var stale = measurements;
     measurements = [];
     return deleteMeasurementCells(stale);
@@ -1264,10 +1253,16 @@
       setStatus("structure mismatch: page " +
         shortKey(cfg.structure_key) + " vs current " +
         shortKey(currentStructure.key) + " — 3D layer not updated", true);
+      renderExistence(next.existence || [], next.pt_types || []);
+      updateFrameRange();
+      renderTypeLegend(next.pt_types || []);
       return cleared.then(function () { return clearMeasurements(); });
     }
     if (!ready || !structureRef) {
       setStatus("3D viewer is not ready; pair not updated", true);
+      renderExistence(next.existence || [], next.pt_types || []);
+      updateFrameRange();
+      renderTypeLegend(next.pt_types || []);
       return Promise.resolve();
     }
     var t0 = nowMs();
@@ -1358,6 +1353,12 @@
 
   /* ---------------- 结构权威状态（服务端） ---------------- */
 
+  function navSeq() {
+    return window.DiiRouter &&
+      typeof window.DiiRouter.navigationSeq === "function"
+      ? window.DiiRouter.navigationSeq() : 0;
+  }
+
   function fetchStructureStatus(type) {
     return fetch("/api/structure/status?type=" +
       encodeURIComponent(type || "")).then(readJson);
@@ -1386,7 +1387,10 @@
   /* 先问服务端权威状态，再决定复用/自动切换/重载 */
   function attach(config) {
     var pageConfig = config || {};
+    var nav = navSeq();
     return fetchStructureStatus(pageConfig.type).then(function (status) {
+      /* 页面已换：旧页的 status 不得再驱动坞 */
+      if (nav !== navSeq()) return { attached: false, reloaded: false };
       var merged = mergeStatus(pageConfig, status);
       console.warn("[dii] attach", {
         page_key: merged.structure_key || "",
@@ -1418,7 +1422,7 @@
         dock.hidden = true;
       }
       cfg = config;
-      var switching = autoSwitchInPlace();
+      var switching = requestAutoStructure("attach");
       setStatus("switching structure for this dataset…", false);
       return switching.then(function () {
         return { attached: true, reloaded: true };
@@ -1453,7 +1457,8 @@
           ") — 3D hidden");
         result = Promise.resolve({ attached: false, reloaded: false });
       } else if (same) {
-        frame = clampFrame(config.frame || frame);
+        frame = config.frame !== undefined && config.frame !== null
+          ? clampFrame(config.frame) : frame;
         renderExistence(cfg.existence || [], cfg.pt_types || []);
         updateFrameRange();
         renderTypeLegend(cfg.pt_types || []);
@@ -1807,9 +1812,12 @@
     markAutoSkipped();
   }
 
-  /* 新页面要求另一结构：原地切换并重载轨迹，不整页刷新 */
-  function autoSwitchInPlace() {
+  /* 记录结构自动加载：mount（首屏）与 decideAttach（原地切换）共用同一请求。
+     source 只进日志；失败统一 autoFallback（409 预填/跳过标记），成功一律
+     整页 reload（Mol* model 不能原地替换）。 */
+  function requestAutoStructure(source) {
     setStatus(AUTO_LOADING_TEXT, false);
+    console.warn("[dii] auto structure request from " + (source || "mount"));
     return fetch(cfg[AUTO_URL_KEY], {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -1825,44 +1833,23 @@
         });
       }
       return response.json().then(function (payload) {
-        if (!payload || !payload.structure_key ||
-            payload.structure_version === undefined) {
-          /* 服务端未返回可复用字段：保守整页刷新 */
-          window.location.reload();
-          return null;
+        if (payload && payload.structure_key &&
+            payload.structure_version !== undefined) {
+          cfg.topology = payload.topology || cfg.topology;
+          cfg.trajectory = payload.trajectory || cfg.trajectory;
+          cfg.structure_key = payload.structure_key;
+          cfg.structure_version = payload.structure_version;
+          cfg.n_frames = payload.n_frames || cfg.n_frames;
+          cfg.auto_attempt = false;
         }
-        cfg.topology = payload.topology || cfg.topology;
-        cfg.trajectory = payload.trajectory || cfg.trajectory;
-        cfg.structure_key = payload.structure_key;
-        cfg.structure_version = payload.structure_version;
-        cfg.n_frames = payload.n_frames || cfg.n_frames;
-        cfg.auto_attempt = false;
-        /* 跨结构不走原地：Mol* loadTrajectory 会保留旧 model，必须整页重建 */
         window.location.reload();
         return null;
       });
-    });
-  }
-
-  /* 200 后整页刷新：后端已写入结构状态，重载的页面直接进正常载入流程 */
-  function autoLoadStructure() {
-    setStatus(AUTO_LOADING_TEXT, false);
-    fetch(cfg[AUTO_URL_KEY], {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: autoRequestBody()
-    }).then(function (response) {
-      if (response.ok) {
-        window.location.reload();
-        return null;
-      }
-      return response.json().then(function (payload) {
-        autoFallback(response.status, payload);
-      }).catch(function () {
-        autoFallback(response.status, null);
+    }, function (error) {
+      autoFallback(0, {
+        detail: error && error.message ? error.message : error
       });
-    }).catch(function (error) {
-      autoFallback(0, { detail: error.message });
+      throw error;
     });
   }
 
@@ -1901,7 +1888,7 @@
   });
   document.addEventListener("click", function (event) {
     var button = event.target && event.target.closest
-      ? event.target.closest("button[data-browse]") : null;
+      ? event.target.closest("#structureForm button[data-browse]") : null;
     if (!button) return;
     onBrowseClick({ currentTarget: button, target: button });
   });
@@ -1919,7 +1906,9 @@
     /* 自动尝试优先于 has_structure：切到另一数据集时旧结构与该 h5 记录不一致，
        必须先按记录重载，否则会用旧宇宙算新拓扑（400）。 */
     if (shouldAutoLoad()) {
-      autoLoadStructure();
+      requestAutoStructure("mount").catch(function () {
+        /* autoFallback 已写状态；mount 路径没有坞可清 */
+      });
     } else if (cfg.has_structure) {
       updateFrameLabel(frame);
       initViewer();

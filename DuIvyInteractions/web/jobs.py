@@ -117,6 +117,7 @@ class Job:
         self.output_dir = params.output
         self.error: Optional[str] = None
         self.process: Optional[Any] = None
+        self.cancel_requested = False
         self._now = now
         self._lines: Deque[str] = deque(maxlen=LOG_LIMIT)
         self._total = 0
@@ -126,6 +127,12 @@ class Job:
         """当前保留的全部日志行（快照）。"""
         with self._lock:
             return list(self._lines)
+
+    def tail_snapshot(self, limit: int) -> Tuple[List[str], int]:
+        """尾部 limit 行与累计总数（同一把锁，保证同代）。"""
+        with self._lock:
+            lines = list(self._lines)
+            return (lines[-limit:] if limit > 0 else [], self._total)
 
     def lines_since(self, index: int) -> Tuple[List[str], int]:
         """返回 index 之后的日志增量与下一个游标（越界索引视为 0）。"""
@@ -155,8 +162,10 @@ class Job:
             self._total += 1
 
     def mark_running(self) -> None:
-        """标记任务进入运行态。"""
+        """标记任务进入运行态（已取消的 pending 不覆盖）。"""
         with self._lock:
+            if self.status != STATUS_PENDING:
+                return
             self.status = STATUS_RUNNING
 
     def fail_start(self, error: str) -> None:
@@ -167,21 +176,25 @@ class Job:
             self.ended_at = self._now()
 
     def try_cancel(self) -> bool:
-        """把运行中任务切到 cancelled；非运行态返回 False。"""
+        """pending/running 都可取消；已终态返回 False。"""
         with self._lock:
-            if self.status not in ACTIVE_STATUSES or self.process is None:
+            if self.status not in ACTIVE_STATUSES:
                 return False
             self.status = STATUS_CANCELLED
+            self.cancel_requested = True
             self.ended_at = self._now()
             return True
 
     def finish(self, returncode: int) -> None:
-        """记录进程退出码与终态（已取消的任务保持 cancelled）。"""
+        """记录退出码；正常退出优先于迟到的 cancel，异常保持 cancelled。"""
         with self._lock:
             self.returncode = returncode
             if self.ended_at is None:
                 self.ended_at = self._now()
             if self.status == STATUS_CANCELLED:
+                if self.cancel_requested and returncode == 0:
+                    self.status = STATUS_DONE
+                    self.cancel_requested = False
                 return
             self.status = STATUS_DONE if returncode == 0 else STATUS_FAILED
             if returncode != 0:
@@ -201,7 +214,6 @@ class JobManager:
     def __init__(self, root: str = "",
                  spawn: Optional[Callable[..., Any]] = None,
                  now: Callable[[], float] = time.monotonic) -> None:
-        self.root = root
         self._spawn = spawn or subprocess.Popen
         self._now = now
         self._lock = threading.Lock()
@@ -246,16 +258,23 @@ class JobManager:
             self.cancel(job_id)
 
     def _launch(self, job: Job) -> Job:
-        """spawn 子进程并启动日志读取线程。"""
+        """spawn 子进程并启动日志读取线程；pending 取消后绝不启动。"""
+        with job._lock:
+            if job.status == STATUS_CANCELLED:
+                return job
         try:
             job.process = self._spawn(job.params.argv(), stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, text=True,
                                       bufsize=1, cwd=None)
-        except OSError as error:
+        except Exception as error:
             job.fail_start(SPAWN_ERROR.format(error))
             return job
         job.mark_running()
         threading.Thread(target=self._watch, args=(job,), daemon=True).start()
+        with job._lock:
+            cancelled = job.status == STATUS_CANCELLED
+        if cancelled:
+            _terminate(job.process)
         return job
 
     def _watch(self, job: Job) -> None:

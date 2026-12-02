@@ -5,6 +5,7 @@
 """
 
 import csv
+import os
 import io
 import re
 from pathlib import Path
@@ -624,3 +625,91 @@ class TestTypeLinks:
             "salt_bridge": "salt_bridge"}
         assert _hotspot_type_links(state, b) == {
             "salt_bridge": "salt_bridge@x.h5"}
+
+
+# ============================================================
+# 单 h5 多 Interaction：filter 必须匹配 raw type
+# ============================================================
+
+class TestHotspotTypeFilter:
+
+    def _item(self, name, h5, raw):
+        from types import SimpleNamespace
+        return (name, h5, SimpleNamespace(interaction_type=raw))
+
+    def test_filter_matches_h5_and_raw_type(self):
+        from DuIvyInteractions.web.app import _hotspot_type_filter
+        hb = self._item("hydrogen_bond", "/x/dual.h5", "hydrogen_bond")
+        pi = self._item("pi_stacking", "/x/dual.h5", "pi_stacking")
+        state = {"items": [hb, pi],
+                 "batch_items": {"/ds": [hb, pi]}}
+        source = {"path": "/ds"}
+        assert _hotspot_type_filter(state, source, "pi_stacking") == \
+            "pi_stacking"
+        assert _hotspot_type_filter(state, source, "hydrogen_bond") == \
+            "hydrogen_bond"
+
+    def test_page_uses_requested_type_when_h5_has_two(self, tmp_path):
+        directory = tmp_path / "dual"
+        directory.mkdir()
+        hb = _interaction("hydrogen_bond", HB_SPECS, HB_EXIST, HB_DIST)
+        pi = _interaction(
+            "pi_stacking",
+            [[("aromatic_ring", "PHE", 60), ("aromatic_ring", "TYR", 70)]],
+            [[True, True, False, False]],
+            [[4.0, 4.1, NAN, NAN]])
+        save_interactions([hb, pi], str(directory / "dual.h5"))
+        html = _get_page(_select_client(directory), _ds(directory),
+                         type="pi_stacking")
+        assert set(_labels(html)) == {"PHE60", "TYR70"}
+
+
+# ============================================================
+# 缓存：同参数命中、mtime/参数变化失效
+# ============================================================
+
+class TestViewCaches:
+
+    def _state(self, path):
+        from types import SimpleNamespace
+        item = ("hydrogen_bond", str(path),
+                SimpleNamespace(interaction_type="hydrogen_bond"))
+        return {"sources": [{"path": "/ds"}],
+                "batch_items": {"/ds": [item]}, "items": [item]}
+
+    def test_hotspot_cache_hits_and_invalidates(self, tmp_path, monkeypatch):
+        path = tmp_path / "x.h5"
+        path.write_text("x")
+        calls = []
+        monkeypatch.setattr(web_app, "residue_hotspots",
+                            lambda *args: calls.append(1) or [])
+        web_app._clear_view_caches()
+        state = self._state(path)
+        source = {"path": "/ds"}
+        assert web_app._hotspot_rows(state, source, "", "", "residue",
+                                     "asc", False) == []
+        assert web_app._hotspot_rows(state, source, "", "", "residue",
+                                     "asc", False) == []
+        assert len(calls) == 1
+        web_app._hotspot_rows(state, source, "", "x", "residue", "asc", False)
+        assert len(calls) == 2
+        os.utime(path, ns=(path.stat().st_mtime_ns + 10 ** 6,) * 2)
+        web_app._hotspot_rows(state, source, "", "x", "residue", "asc", False)
+        assert len(calls) == 3
+
+    def test_aggregate_cache_hits_and_invalidates(self, tmp_path, monkeypatch):
+        path = tmp_path / "x.h5"
+        path.write_text("x")
+        calls = []
+        table = {"columns": [], "rows": [], "total": 0}
+        monkeypatch.setattr(web_app, "aggregate_table",
+                            lambda *args: calls.append(1) or dict(table))
+        web_app._clear_view_caches()
+        assert web_app._aggregate_cached(str(path), object(), "", "occupancy",
+                                         "desc", 1, 0.0) == table
+        assert web_app._aggregate_cached(str(path), object(), "", "occupancy",
+                                         "desc", 1, 0.0) == table
+        assert len(calls) == 1
+        web_app._aggregate_cached(str(path), object(), "q", "occupancy",
+                                  "desc", 1, 0.0)
+        assert len(calls) == 2

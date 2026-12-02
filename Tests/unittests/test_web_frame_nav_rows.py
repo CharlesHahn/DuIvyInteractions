@@ -330,6 +330,8 @@ class TestTypeTemplate:
         cfg = json.loads(ROWS_CONFIG_RE.search(html).group(1))
         assert cfg["offset"] == FIRST_PAGE
         assert "showing %d of %d" % (2 * FIRST_PAGE, PAIRS) in html
+        # 首屏按钮的 remaining 必须扣掉 baseOffset，否则会多报 50 行
+        assert "load more (%d remaining)" % (PAIRS - 2 * FIRST_PAGE) in html
 
     def test_first_page_is_server_rendered(self, client):
         html = _page(client)
@@ -367,6 +369,8 @@ class TestStaticAssets:
                       "createElement", "textContent"):
             assert token in source, token
         assert '"&offset=" + (baseOffset + rendered)' in source
+        assert "baseOffset + rendered >= total" in source
+        assert "(total - baseOffset - rendered)" in source
         assert '"all " + total + " rows loaded"' in source
         assert "catch(function (error)" in source
         assert "failed to load rows: " in source
@@ -389,3 +393,20 @@ class TestStaticAssets:
         for selector in (".frame-nav", ".frame-head #frameInput",
                          ".rows-more", ".rows-status"):
             assert selector in css, selector
+
+
+def test_matrix_js_nav_seq_and_teardown():
+    source = (STATIC_DIR / "matrix.js").read_text(encoding="utf-8")
+    assert "function navSeq()" in source
+    assert "nav !== navSeq()" in source
+    assert "__diiMatrixResize" in source
+    assert "__diiMatrixRouterBound" in source
+    assert 'window.removeEventListener("resize", window.__diiMatrixResize)' in source
+
+
+def test_type_export_link_marks_download(client):
+    html = _page(client)
+    link = re.search(r'<a[^>]*href="/download/export/[^"]*"[^>]*>', html)
+    assert link, "export link missing"
+    assert "download" in link.group(0)
+    assert "title=" in link.group(0)

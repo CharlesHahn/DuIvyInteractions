@@ -68,6 +68,12 @@
   var hoverRow = -1, hoverCol = -1, selectedFrame = 0;
   var viewStart = 0, viewEnd = 0;
   var tipSeq = 0, frameSeq = 0;
+
+  function navSeq() {
+    return window.DiiRouter &&
+      typeof window.DiiRouter.navigationSeq === "function"
+      ? window.DiiRouter.navigationSeq() : 0;
+  }
   var cellCache = {};
   var sliderTimer = null;
   var dpr = window.devicePixelRatio || 1;
@@ -377,10 +383,17 @@
   }
 
   function loadMatrix() {
+    var nav = navSeq();
     fetch(matrixUrl())
       .then(readJson)
-      .then(applyMatrix)
-      .catch(handleMatrixError);
+      .then(function (data) {
+        if (nav !== navSeq()) return;
+        applyMatrix(data);
+      })
+      .catch(function (error) {
+        if (nav !== navSeq()) return;
+        handleMatrixError(error);
+      });
   }
 
   function matrixUrl() {
@@ -539,6 +552,7 @@
 
   function loadFrame(frame, limit) {
     var seq = ++frameSeq;
+    var nav = navSeq();
     frame = clampFrame(frame);
     selectedFrame = frame;
     if (slider) slider.value = frame;
@@ -550,12 +564,12 @@
           "?limit=" + (limit || FRAME_PAGE))
       .then(readJson)
       .then(function (data) {
-        if (seq !== frameSeq) return;
+        if (seq !== frameSeq || nav !== navSeq()) return;
         syncUrl(frame);
         renderFrame(data);
       })
       .catch(function (error) {
-        if (seq === frameSeq) {
+        if (seq === frameSeq && nav === navSeq()) {
           frameInfo.textContent = "failed to load frame " + frame + ": " + error;
           frameBody.textContent = "failed to load frame " + frame;
         }
@@ -719,7 +733,21 @@
     });
     frameInput.addEventListener("blur", commitFrameInput);
   }
-  window.addEventListener("resize", resize);
+  function onResize() { resize(); }
+  window.addEventListener("resize", onResize);
+  if (window.DiiRouter &&
+      typeof window.DiiRouter.onBeforeSwap === "function") {
+    window.__diiMatrixResize = onResize;
+    if (!window.__diiMatrixRouterBound) {
+      window.__diiMatrixRouterBound = true;
+      window.DiiRouter.onBeforeSwap(function () {
+        if (window.__diiMatrixResize) {
+          window.removeEventListener("resize", window.__diiMatrixResize);
+          window.__diiMatrixResize = null;
+        }
+      });
+    }
+  }
   resize();
   loadMatrix();
 })();

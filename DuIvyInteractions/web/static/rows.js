@@ -48,14 +48,15 @@
       info.textContent = "showing " + (baseOffset + rendered) +
         " of " + total;
     }
-    if (rendered >= total) {
+    if (baseOffset + rendered >= total) {
       hideButton();
       setStatus("all " + total + " rows loaded", false);
       return;
     }
     if (button) {
       button.classList.remove("hidden");
-      button.textContent = "load more (" + (total - rendered) + " remaining)";
+      button.textContent = "load more (" +
+        (total - baseOffset - rendered) + " remaining)";
     }
     setStatus("", false);
   }

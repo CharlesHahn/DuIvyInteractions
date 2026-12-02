@@ -144,7 +144,7 @@
   function updateControls() {
     upBtn.disabled = state.loading || !state.parent;
     goBtn.disabled = state.loading;
-    useBtn.disabled = state.loading || !state.listed;
+    useBtn.disabled = state.loading || !pathInput.value.trim();
   }
 
   function renderListing(data) {
@@ -302,7 +302,12 @@
   }
 
   function onUseClick() {
-    if (state.listed && state.path) submitPath(state.path);
+    var path = pathInput.value.trim();
+    if (!path) {
+      showError("select a folder first");
+      return;
+    }
+    submitPath(path);
   }
 
   var openButtons = document.querySelectorAll("#" + OPEN_BUTTON_ID);

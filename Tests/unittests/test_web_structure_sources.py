@@ -5,6 +5,7 @@ A = interaction_h5data（amber），B = web_run_test（charmm36）。
 """
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -298,3 +299,62 @@ def test_attach_skips_reload_without_batch_structure():
     assert "!config.has_structure || !config.structure_key" in body
     assert "detach();" in body
     assert body.index("!config.has_structure") < body.index("if (same)")
+
+
+class TestMismatchCanonicalPaths:
+    def test_relative_and_absolute_recorded_paths_match(self, tmp_path):
+        from DuIvyInteractions.visualizers import structure
+        from DuIvyInteractions.web import app as webapp
+
+        top = tmp_path / "top.pdb"
+        traj = tmp_path / "traj.pdb"
+        top.write_text("ATOM      1  N   ALA A   1       0.000   0.000   0.000\n")
+        traj.write_text("ATOM      1  N   ALA A   1       0.000   0.000   0.000\n")
+        key = structure.structure_fingerprint(str(top), str(traj))
+        installed = {"topology": str(top), "trajectory": str(traj),
+                     "key": key}
+        relative = {"topology": os.path.relpath(top),
+                    "trajectory": os.path.relpath(traj)}
+        assert webapp._structure_mismatch(installed, relative) is False
+        other = tmp_path / "other.pdb"
+        other.write_text("ATOM      1  N   ALA A   1       0.100   0.000   0.000\n")
+        different = {"topology": os.path.relpath(other),
+                     "trajectory": os.path.relpath(traj)}
+        assert webapp._structure_mismatch(installed, different) is True
+
+
+class TestH5Ownership:
+    def _item(self, name="pi_stacking"):
+        return (name, "/shared/x.h5",
+                __import__("types").SimpleNamespace(
+                    interaction_type="pi_stacking"))
+
+    def _state(self, batch_a, batch_b):
+        state = {"sources": [{"path": "a"}, {"path": "b"}],
+                 "batch_items": {"a": [self._item()],
+                                 "b": [self._item()]},
+                 "items": [], "structure": None,
+                 "structures": __import__("collections").OrderedDict(),
+                 "structure_lock": __import__("threading").RLock(),
+                 "batch_lock": __import__("threading").RLock()}
+        state["items"] = list(batch_a) + list(batch_b)
+        return state
+
+    def test_prefers_batch_with_structure(self):
+        from DuIvyInteractions.web import app as webapp
+        state = self._state([], [])
+        state["structures"]["b"] = {"key": "kb", "source": "b"}
+        assert webapp._h5_source(state, "/shared/x.h5") == "b"
+        assert webapp._structure_for(state, "/shared/x.h5")["key"] == "kb"
+
+    def test_most_recent_structure_wins_when_both_have_one(self):
+        from DuIvyInteractions.web import app as webapp
+        state = self._state([], [])
+        state["structures"]["a"] = {"key": "ka", "source": "a"}
+        state["structures"]["b"] = {"key": "kb", "source": "b"}
+        assert webapp._h5_source(state, "/shared/x.h5") == "b"
+
+    def test_without_structures_uses_first_match(self):
+        from DuIvyInteractions.web import app as webapp
+        state = self._state([], [])
+        assert webapp._h5_source(state, "/shared/x.h5") == "a"

@@ -278,10 +278,15 @@ class TestPartialTemplate:
     def test_partial_keeps_viewer_dom_ids(self):
         """viewer 类 id 已迁到 base 常驻坞；partial 只保留槽位与表单。"""
         text = PARTIAL_TEMPLATE.read_text(encoding="utf-8")
-        for element_id in ("structureConfig", "structureForm", "filepickModal",
+        for element_id in ("structureConfig", "structureForm",
                            "topologyInput", "trajectoryInput",
                            "openStructure", "structureDockSlot"):
             assert 'id="%s"' % element_id in text, element_id
+        # 目录弹窗已抽到共享 partial：partial 只保留 include，id 在共享文件里
+        assert '{% include "_filepick_modal.html" %}' in text
+        modal = (TEMPLATES_DIR / "_filepick_modal.html").read_text(
+            encoding="utf-8")
+        assert 'id="filepickModal"' in modal
         base = (TEMPLATES_DIR / "base.html").read_text(encoding="utf-8")
         for element_id in ("molstarViewer", "frameLabel", "existenceBar",
                            "groupLegend", "structureStatus"):

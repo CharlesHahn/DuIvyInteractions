@@ -223,3 +223,61 @@ class TestStructureBackgroundRebuild:
         background = _function_body(text, "clearBackgroundLayers")
         assert "backgroundRefs" in background
         assert "residueRefs" not in background
+
+
+# ============================================================
+# Batch2：页内切 pair 的 chrome / URL / 代次守卫
+# ============================================================
+
+
+class TestPairSwitchChrome:
+    def test_breadcrumb_and_title_follow_switch(self):
+        text = _pair_js()
+        body = _function_body(text, "syncPairChrome")
+        assert "main.content .breadcrumb" in body
+        assert 'last.textContent = "pair " + (target + 1)' in body
+        assert 'document.title = "DII · "' in body
+        apply = _function_body(text, "applyPairData")
+        assert "syncPairChrome(target);" in apply
+        assert "if (payload.n_frames) cfg.n_frames = payload.n_frames;" in apply
+
+    def test_history_keeps_frame_param(self):
+        text = _pair_js()
+        body = _function_body(text, "syncHistory")
+        assert '"?frame="' in body
+        assert "frameParam()" in body
+        assert "location.search" in _function_body(text, "frameParam")
+
+    def test_async_guards_with_nav_and_frames_seq(self):
+        text = _pair_js()
+        assert "framesSeq" in text
+        assert "function navSeq()" in text
+        load = _function_body(text, "loadFramePage")
+        assert "seq !== framesSeq" in load
+        assert "nav !== navSeq()" in load
+        switch = _function_body(text, "switchPair")
+        assert "nav !== navSeq()" in switch
+
+    def test_frames_failure_restores_buttons(self):
+        body = _function_body(_pair_js(), "loadFramePage")
+        assert "el.prev.disabled = state.start <= 0;" in body
+        assert "el.next.disabled = state.next === null;" in body
+
+    def test_panels_url_carries_current_frame(self):
+        body = _function_body(_pair_js(), "panelUrl")
+        assert '"?frame="' in body
+        assert "frameParam()" in body
+        assert 'if (frame !== "")' in body
+
+    def test_png_filename_includes_pair_identity(self):
+        body = _function_body(_pair_js(), "downloadChartPng")
+        assert '"dii-pair-" + cfg.type + "-" + cfg.idx' in body
+
+
+def test_panels_propagate_frame_to_head(client):
+    default = _panels(client, 1)
+    assert "frame=0" in default["head"]
+    framed = client.get(f"/api/pair/{TYPE}/1/panels",
+                        params={"frame": 7}).json()
+    assert "frame=7" in framed["head"]
+    assert "frame=0" not in framed["head"]

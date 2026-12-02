@@ -33,6 +33,15 @@
 - 3D 播放/倍速/截图恢复 Mol* 原生控件/面板，移除自定义按钮与实现
 - PNG 错误提示 4 s 自动消失，不再常驻
 
+### 全局审查修复
+
+- 目录浏览器 browse 委托误伤 run 页（限定 `#structureForm`）
+- `_structure_mismatch` 相对/绝对路径指纹统一；pair 单快照与帧数一致性
+- 多 Interaction h5 热点类型过滤修复
+- pair CSV 413 误判、负数 CSV 前缀、job 日志漏行、rows 计数
+- pjax CSP 整页升级、data-once onload 登记、异步导航代次、teardown、pair 切换 breadcrumb/frame/legend
+- 死代码清理、modal/recent jobs partial 去重
+
 ## v0.2.0（2026-11-29）
 
 ### Web 可视化

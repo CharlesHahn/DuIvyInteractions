@@ -196,8 +196,12 @@ class TestServerFilePicker:
         assert 'id="filepickModal" data-root=""' in html
         for element_id in ("filepickList", "filepickError", "filepickNote",
                            "filepickPath", "filepickCurrent", "filepickUp",
-                           "filepickGo", "filepickUse", "filepickCancel"):
+                           "filepickGo", "filepickUse", "filepickCancel",
+                           "filepickUseFolder"):
             assert 'id="%s"' % element_id in html
+        partial = (WEB_DIR / "templates" / "_structure_view.html").read_text(
+            encoding="utf-8")
+        assert '{% include "_filepick_modal.html" %}' in partial
 
     def test_server_route_renders_modal(self, server_client):
         html = _page(server_client)
@@ -715,7 +719,7 @@ class TestStructureFormLiveDom:
         text = _structure_js()
         assert 'document.addEventListener("submit", function (event) {' in text
         assert 'event.target.id === "structureForm"' in text
-        assert '"button[data-browse]"' in text
+        assert '"#structureForm button[data-browse]"' in text
         assert "onBrowseClick({ currentTarget: button, target: button })" in text
         assert "browseButtons[i].addEventListener" not in text
         assert "var browseButtons" not in text
@@ -736,3 +740,63 @@ class TestChipHover:
     def test_css_chip_hover_has_no_underline(self):
         text = APP_CSS.read_text(encoding="utf-8")
         assert ".chip:hover { text-decoration: none; }" in text
+
+
+# ============================================================
+# Batch2：切 pair 的 3D 侧兜底（frame=0 / 未就绪 / 在途测量）
+# ============================================================
+
+
+class TestPairSwitchFallbacks:
+    def test_decide_attach_honours_frame_zero(self):
+        body = _function_body(_structure_js(), "decideAttach")
+        assert "config.frame !== undefined && config.frame !== null" in body
+        assert "clampFrame(config.frame)" in body
+
+    def test_update_pair_renders_side_panels_without_3d(self):
+        body = _function_body(_structure_js(), "updatePair")
+        assert body.count("renderExistence(next.existence || []") >= 2
+        assert body.count("renderTypeLegend(next.pt_types || []") >= 2
+        assert body.count("updateFrameRange();") >= 2
+
+    def test_clear_measurements_invalidates_inflight(self):
+        body = _function_body(_structure_js(), "clearMeasurements")
+        assert "measureSeq += 1;" in body
+
+    def test_notify_error_uses_shared_toast(self):
+        body = _function_body(_structure_js(), "notifyError")
+        assert "window.showToast" in body
+        assert "setTimeout(" not in body
+
+
+# ============================================================
+# GLOBAL-SIMPLIFY-F：死 CSS 清理 / 自动结构请求合并
+# ============================================================
+
+
+class TestSimplifyDeadCss:
+    def test_dead_selectors_are_removed(self):
+        text = APP_CSS.read_text(encoding="utf-8")
+        for selector in (".topbar-spacer", ".btn-lg", ".recent {",
+                         ".recent p", ".pager", ".run-entry",
+                         ".view-switch", ".btn-active",
+                         ".structure-existence span.current",
+                         ".job-recent-list"):
+            assert selector not in text, selector
+        # 仍在用的规则保留
+        assert ".run-recent-list {" in text
+        assert ".msp-" in text
+        assert ".pt-" in text
+
+    def test_auto_functions_are_merged(self):
+        text = _structure_js()
+        assert "function requestAutoStructure(source)" in text
+        assert "function autoSwitchInPlace" not in text
+        assert "function autoLoadStructure" not in text
+        assert 'requestAutoStructure("attach")' in _function_body(
+            text, "decideAttach")
+        assert 'requestAutoStructure("mount")' in _function_body(text, "mount")
+        body = _function_body(text, "requestAutoStructure")
+        assert "autoFallback(" in body
+        assert "autoRequestBody()" in body
+        assert "window.location.reload()" in body

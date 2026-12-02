@@ -139,6 +139,13 @@ class TestRunTemplate:
         assert 'id="filepickModal" data-root="/tmp/root"' in html
         assert "/static/filepick.js" in html
         assert 'id="filepickUseFolder"' in html
+        assert "use this folder" in html
+
+    def test_run_page_has_no_structure_form(self, env):
+        """structure.js 的 browse 委托只匹配 #structureForm；run 页不应命中。"""
+        html = _render(env, "run.html", _run_context(browse_mode="server"))
+        assert 'id="structureForm"' not in html
+        assert 'data-browse="server"' in html
 
     def test_page_lists_force_fields(self, env):
         html = _render(env, "run.html", _run_context())
@@ -281,8 +288,25 @@ class TestJobTemplate:
         html = _render(env, "job.html", _job_context(_job(), recent_jobs=recent))
         assert 'href="/run/job-2"' in html
         assert "bad ff" in html
+        assert 'class="panel run-recent job-recent"' in html
         empty = _render(env, "job.html", _job_context(_job()))
         assert "panel run-recent" not in empty
+
+    def test_templates_include_shared_partials(self):
+        run = (TEMPLATE_DIR / "run.html").read_text(encoding="utf-8")
+        job = (TEMPLATE_DIR / "job.html").read_text(encoding="utf-8")
+        assert '{% include "_filepick_modal.html" %}' in run
+        assert '{% include "_recent_jobs.html" %}' in run
+        assert '{% with extra_class="job-recent" %}' in job
+        modal = (TEMPLATE_DIR / "_filepick_modal.html").read_text(
+            encoding="utf-8")
+        assert 'id="filepickModal"' in modal
+        assert 'id="filepickUseFolder"' in modal
+        assert "data-root=" in modal
+        recent = (TEMPLATE_DIR / "_recent_jobs.html").read_text(
+            encoding="utf-8")
+        assert "run-recent" in recent
+        assert "extra_class" in recent
 
 
 # ============================================================
@@ -311,7 +335,7 @@ class TestStaticFrontend:
     def test_filepick_js_supports_dir_mode_without_breaking_file_mode(self):
         text = FILEPICK_JS.read_text(encoding="utf-8")
         for token in ("KIND_DIR", "KIND_FILE", "filepickUseFolder",
-                      "use this folder", "DATASET_ENDPOINT", "kind=dataset",
+                      "DATASET_ENDPOINT", "kind=dataset",
                       "onPick", 'ENDPOINT = "/api/list?kind=structure&path="',
                       "isStructureFile", "onPick = opts.onPick"):
             assert token in text, token
@@ -379,3 +403,11 @@ class TestPageRootContext:
         assert [name for name, _ in captured] == ["run.html", "pair.html"]
         for name, context in captured:
             assert context["root"] == root, name
+
+
+def test_run_js_tears_down_poll_timer_on_pjax():
+    text = RUN_JS.read_text(encoding="utf-8")
+    assert "window.DiiRouter.onBeforeSwap" in text
+    assert "clearTimeout(active.timer)" in text
+    assert "__diiRunRouterBound" in text
+    assert "__diiActiveJobState" in text

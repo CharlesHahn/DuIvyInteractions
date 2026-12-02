@@ -11,6 +11,7 @@
   var afterSwap = [];
   var beforeSwap = [];
   var loadedOnce = {};
+  var navSeq = 0;
   var pending = false;
 
   function navigate(url, options) {
@@ -25,8 +26,14 @@
       })
       .then(function (html) {
         var doc = new DOMParser().parseFromString(html, "text/html");
+        /* 首次进入 3D 页：普通 CSP 的文档不能初始化 Mol*，整页导航换 CSP */
+        if (needsStructureCsp(doc)) {
+          window.location.assign(url);
+          return false;
+        }
         runBeforeSwap(url);
         swapMain(doc);
+        navSeq += 1;
         swapTitle(doc);
         replayPageScripts(doc);
         if (opts.push !== false) history.pushState({}, "", url);
@@ -117,11 +124,25 @@
     }
     if (src) {
       script.async = false;
-      loadedOnce[src] = true;
+      /* data-once 只在真正加载成功后登记；失败允许后续导航重试 */
+      script.onload = function () { loadedOnce[src] = true; };
+      script.onerror = function () {
+        console.warn("[dii] page script failed to load", src);
+        if (script.parentNode) script.parentNode.removeChild(script);
+      };
     } else {
       script.textContent = source.textContent;
     }
     host.appendChild(script);
+  }
+
+  function hasStructureCsp(root) {
+    return !!(root && root.querySelector &&
+      root.querySelector("[data-dii-structure-csp]"));
+  }
+
+  function needsStructureCsp(doc) {
+    return hasStructureCsp(doc) && !hasStructureCsp(document);
   }
 
   function hasScript(src) {
@@ -219,6 +240,7 @@
   window.DiiRouter = {
     navigate: navigate,
     currentUrl: currentUrl,
+    navigationSeq: function () { return navSeq; },
     onAfterSwap: onAfterSwap,
     onBeforeSwap: onBeforeSwap
   };

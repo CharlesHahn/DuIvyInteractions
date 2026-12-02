@@ -356,7 +356,7 @@ class TestStructureFormDelegation:
 
     def test_browse_buttons_are_delegated_at_document_level(self):
         text = _structure_js()
-        assert '"button[data-browse]"' in text
+        assert '"#structureForm button[data-browse]"' in text
         assert "onBrowseClick({ currentTarget: button, target: button })" in text
         assert "browseButtons[i].addEventListener" not in text
 
@@ -365,3 +365,80 @@ class TestStructureFormDelegation:
         assert 'document.getElementById("topologyInput")' in body
         assert 'document.getElementById("trajectoryInput")' in body
         assert 'document.getElementById("openStructure")' in body
+
+
+# ============================================================
+# Batch2：CSP 升级 / data-once 成功登记 / navSeq / teardown
+# ============================================================
+
+
+class TestStructureCspUpgrade:
+    def test_pair_page_marks_structure_csp(self):
+        pair = (TEMPLATES / "pair.html").read_text(encoding="utf-8")
+        assert 'data-dii-structure-csp="1"' in pair
+
+    def test_router_upgrades_on_first_pair_entry(self):
+        text = _router_js()
+        body = _function_body(text, "navigate")
+        assert "needsStructureCsp(doc)" in body
+        assert "window.location.assign(url)" in body
+        assert "return false;" in body
+        helper = _function_body(text, "needsStructureCsp")
+        assert "hasStructureCsp(doc) && !hasStructureCsp(document)" in helper
+
+
+class TestDataOnceAfterLoad:
+    def test_registers_only_on_success(self):
+        body = _function_body(_router_js(), "replayScript")
+        assert "script.onload" in body
+        assert "script.onerror" in body
+        assert "console.warn" in body
+        onload_at = body.index("script.onload")
+        register_at = body.index("loadedOnce[src] = true;")
+        assert onload_at < register_at
+        assert "loadedOnce[src] = true;" not in body[:onload_at]
+
+
+class TestNavigationSeq:
+    def test_router_bumps_and_exports_seq(self):
+        text = _router_js()
+        assert "var navSeq = 0;" in text
+        assert "navSeq += 1;" in text
+        assert "navigationSeq: function () { return navSeq; }" in text
+        body = _function_body(text, "navigate")
+        assert body.index("swapMain(doc);") < body.index("navSeq += 1;")
+
+    def test_frontend_scripts_guard_async_with_seq(self):
+        for text in (PAIR_JS.read_text(encoding="utf-8"),
+                      _structure_js()):
+            assert "navigationSeq" in text
+            assert "navSeq()" in text
+        matrix = (WEB_DIR / "static" / "matrix.js").read_text(encoding="utf-8")
+        assert "function navSeq()" in matrix
+        assert "nav !== navSeq()" in matrix
+
+
+class TestPjaxTeardown:
+    def test_run_js_clears_poll_timer(self):
+        text = (WEB_DIR / "static" / "run.js").read_text(encoding="utf-8")
+        assert "window.DiiRouter.onBeforeSwap" in text
+        assert "clearTimeout(active.timer)" in text
+        assert "__diiRunRouterBound" in text
+        assert "__diiActiveJobState" in text
+
+    def test_matrix_js_removes_resize_listener(self):
+        text = (WEB_DIR / "static" / "matrix.js").read_text(encoding="utf-8")
+        assert "__diiMatrixResize" in text
+        assert "removeEventListener(\"resize\", window.__diiMatrixResize)" in text
+        assert "__diiMatrixRouterBound" in text
+
+    def test_filepick_document_keydown_bound_once(self):
+        text = (WEB_DIR / "static" / "filepick.js").read_text(encoding="utf-8")
+        assert "__diiFilepickKeyBound" in text
+        assert '__diiFilepickClose' in text
+        assert 'document.getElementById("filepickModal")' in text
+
+    def test_banner_close_uses_delegation(self):
+        text = BASE_HTML.read_text(encoding="utf-8")
+        assert "closest('.banner-close')" in text
+        assert "querySelectorAll('.banner-close')" not in text

@@ -565,3 +565,88 @@ class TestRunRoutes:
             assert job.status == "running"
         assert job.status == "cancelled"
         assert fake.terminated
+
+
+# ============================================================
+# Job 日志尾部快照（同代 lines/total）
+# ============================================================
+
+def test_tail_snapshot_is_consistent_with_total():
+    params = jobs.RunParams(topology="t", trajectory="x", output="out",
+                            ff="amber", strategy="two_pass",
+                            interactions=("hydrogen_bond",))
+    job = jobs.Job("tail-job", params)
+    for index in range(5):
+        job.append_line(f"line-{index}")
+    lines, total = job.tail_snapshot(2)
+    assert lines == ["line-3", "line-4"]
+    assert total == 5
+
+
+def test_tail_snapshot_survives_concurrent_appends():
+    params = jobs.RunParams(topology="t", trajectory="x", output="out",
+                            ff="amber", strategy="two_pass",
+                            interactions=("hydrogen_bond",))
+    job = jobs.Job("tail-concurrent", params)
+    writers = [threading.Thread(target=lambda start=start: [
+        job.append_line(f"line-{index}")
+        for index in range(start, start + 50)])
+        for start in range(0, 200, 50)]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+    lines, total = job.tail_snapshot(10)
+    assert total == 200
+    assert len(lines) == 10
+    assert lines[-1] == "line-199"
+
+
+def test_pending_job_can_be_cancelled_before_launch():
+    params = jobs.RunParams(topology="t", trajectory="x", output="out",
+                            ff="amber", strategy="two_pass",
+                            interactions=("hydrogen_bond",))
+    called = []
+    manager = jobs.JobManager(spawn=lambda *a, **k: called.append(1))
+    job = jobs.Job("pending", params)
+    manager._jobs[job.id] = job
+    assert manager.cancel("pending") is True
+    assert job.status == jobs.STATUS_CANCELLED
+    assert manager._launch(job) is job
+    assert called == []
+
+
+def test_spawn_non_oserror_marks_failed():
+    params = jobs.RunParams(topology="t", trajectory="x", output="out",
+                            ff="amber", strategy="two_pass",
+                            interactions=("hydrogen_bond",))
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    manager = jobs.JobManager(spawn=boom)
+    job = manager.start(params)
+    assert job.status == jobs.STATUS_FAILED
+    assert "boom" in job.error
+
+
+def test_finished_job_is_not_overwritten_by_cancel():
+    params = jobs.RunParams(topology="t", trajectory="x", output="out",
+                            ff="amber", strategy="two_pass",
+                            interactions=("hydrogen_bond",))
+    manager = jobs.JobManager(spawn=lambda *a, **k: None)
+    job = jobs.Job("done", params)
+    manager._jobs[job.id] = job
+    job.finish(0)
+    assert manager.cancel("done") is False
+    assert job.status == jobs.STATUS_DONE
+
+
+def test_late_cancel_does_not_override_zero_exit():
+    params = jobs.RunParams(topology="t", trajectory="x", output="out",
+                            ff="amber", strategy="two_pass",
+                            interactions=("hydrogen_bond",))
+    job = jobs.Job("race", params)
+    assert job.try_cancel() is True
+    job.finish(0)
+    assert job.status == jobs.STATUS_DONE

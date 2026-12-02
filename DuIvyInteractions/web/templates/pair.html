@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block main %}
+<div data-dii-structure-csp="1" hidden></div>
 <div class="breadcrumb"><a href="/">overview</a> / <a href="/type/{{ type | urlencode }}">{{ type }}</a> / <span>pair {{ idx + 1 }}</span></div>
 
 <div id="pairHead">{% include "_pair_head.html" %}</div>

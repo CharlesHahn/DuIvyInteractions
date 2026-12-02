@@ -17,8 +17,8 @@ from DuIvyInteractions.io.h5 import load_interactions, save_interactions
 from DuIvyInteractions.visualizers import get_exporter
 from DuIvyInteractions.visualizers.structure import (
     SAMPLE_ATOMS, STRUCTURE_CACHE_SIZE, WATER_RESIDUES, alignment_errors,
-    contact_label, group_atoms, group_label, interaction_expressions,
-    involves_water, load_universe, residue_chains, topology_cif,
+    group_label, interaction_expressions,
+    load_universe, residue_chains, topology_cif,
 )
 from DuIvyInteractions.web.picker import FILE_TYPES, pick_file
 
@@ -1028,24 +1028,6 @@ class TestStructurePage:
 # 水相关判定 / 基团标签 / 接触标签
 # ============================================================
 
-class TestInvolvesWater:
-
-    def test_water_bridge_type_is_water_related(self):
-        assert involves_water(_water_bridge_interaction(), 0) is True
-
-    def test_pi_stacking_is_not_water_related(self):
-        interaction = _single("pi_stacking", [
-            (_group(0, "aromatic_ring", [_atom(0, "CZ", "C")]),
-             _group(1, "aromatic_ring", [_atom(1, "CZ", "C")]))])
-        assert involves_water(interaction, 0) is False
-
-    def test_hydrogen_bond_with_water_group_is_water_related(self):
-        interaction = _single("hydrogen_bond", [
-            (_group(0, "H_donor", [_atom(0, "N1", "N")]),
-             _group(1, "water", [_atom(1, "OW", "O")], "SOL", 2))])
-        assert involves_water(interaction, 0) is True
-
-
 class TestGroupLabel:
 
     @staticmethod
@@ -1103,79 +1085,6 @@ class TestGroupLabel:
         interaction = _numbered_interaction()
         assert group_label(interaction, interaction.groups[0][0]) == (
             "TYR50 · aromatic_ring")
-
-
-class TestGroupAtoms:
-
-    def test_returns_one_index_list_per_group(self):
-        interaction = _water_bridge_interaction()
-        assert group_atoms(interaction, 0) == [[2, 3], [0, 1], [4, 5]]
-
-    def test_lengths_and_order_follow_group_atoms(self):
-        first = [_atom(7, "CZ", "C"), _atom(3, "CE1", "C"),
-                 _atom(9, "CD2", "C")]
-        interaction = _single("pi_stacking", [
-            (_group(0, "aromatic_ring", first, "TYR", 50),
-             _group(1, "aromatic_ring", [_atom(1, "N16", "N")], "MOL", 142))])
-        indices = group_atoms(interaction, 0)
-        assert [len(row) for row in indices] == [3, 1]
-        assert indices == [[7, 3, 9], [1]]
-        assert group_atoms(interaction, 0) == indices
-
-
-class TestContactLabel:
-
-    @staticmethod
-    def _pair():
-        return _single("hydrogen_bond", [
-            (_group(0, "H_donor", [_atom(0, "CZ", "C"),
-                                   _atom(1, "OH", "O")], "TYR", 50),
-             _group(1, "H_acceptor", [_atom(2, "N16", "N"),
-                                      _atom(3, "N17", "N")], "MOL", 142))])
-
-    def test_atom_pair_is_group_label_plus_atom_name(self):
-        assert contact_label(self._pair(), 0, (0, 0)) == (
-            "TYR50 · H_donor CZ ┄ MOL142 · H_acceptor N16")
-
-    def test_without_contact_stops_at_group_label(self):
-        assert contact_label(self._pair(), 0, None) == (
-            "TYR50 · H_donor ┄ MOL142 · H_acceptor")
-
-    def test_aromatic_ring_format_matches_view_spec(self):
-        interaction = _single("pi_stacking", [
-            (_group(0, "aromatic_ring", [_atom(0, "CZ", "C")], "TYR", 50),
-             _group(1, "aromatic_ring", [_atom(2, "N16", "N")], "MOL",
-                    142))])
-        assert contact_label(interaction, 0, (0, 0)) == (
-            "TYR50 · aromatic_ring CZ ┄ MOL142 · aromatic_ring N16")
-
-    def test_water_bridge_labels_first_and_last_group(self):
-        interaction = _water_bridge_interaction()
-        assert contact_label(interaction, 0, (1, 0)) == (
-            "ALA1 · H_donor H1 ┄ LYS3 · H_acceptor O1")
-
-    def test_water_bridge_without_contact_keeps_group_types(self):
-        interaction = _water_bridge_interaction()
-        assert contact_label(interaction, 0, None) == (
-            "ALA1 · H_donor ┄ LYS3 · H_acceptor")
-
-    def test_atom_index_out_of_range_stops_at_group_label(self):
-        assert contact_label(self._pair(), 0, (0, 9)) == (
-            "TYR50 · H_donor CZ ┄ MOL142 · H_acceptor")
-
-    def test_universe_numbering_is_used_when_given(self, numbered_universe):
-        interaction = _numbered_interaction()
-        assert contact_label(interaction, 0, (0, 0),
-                             numbered_universe) == (
-            "TYR50 (PDB 51) · aromatic_ring CZ ┄ "
-            "MOL142 (PDB 143) · aromatic_ring N16")
-
-    def test_without_contact_uses_universe_numbering(self, numbered_universe):
-        interaction = _numbered_interaction()
-        assert contact_label(interaction, 0, None,
-                             numbered_universe) == (
-            "TYR50 (PDB 51) · aromatic_ring ┄ MOL142 (PDB 143) · "
-            "aromatic_ring")
 
 
 # ============================================================

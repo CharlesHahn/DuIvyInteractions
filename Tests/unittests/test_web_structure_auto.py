@@ -478,7 +478,7 @@ class TestStructureScriptAuto:
         assert 'var AUTO_SKIP_VALUE = "0"' in text
 
     def test_posts_to_auto_url_then_reloads(self):
-        body = _function_body(_structure_js(), "autoLoadStructure")
+        body = _function_body(_structure_js(), "requestAutoStructure")
         assert "cfg[AUTO_URL_KEY]" in body
         assert 'method: "POST"' in body
         assert "autoRequestBody()" in body
@@ -541,10 +541,10 @@ class TestStructureScriptAuto:
         text = _structure_js()
         assert "if (shouldAutoLoad()) {" in text
         assert "} else if (cfg.has_structure) {" in text
-        assert "autoLoadStructure();" in text
+        assert "requestAutoStructure(" in text
         assert (text.index("if (shouldAutoLoad()) {")
                 < text.index("} else if (cfg.has_structure) {"))
-        assert (text.index("function autoLoadStructure()")
+        assert (text.index("function requestAutoStructure(")
                 < text.index("function initViewer()"))
 
     def test_source_label_uses_run_meta_basenames(self):

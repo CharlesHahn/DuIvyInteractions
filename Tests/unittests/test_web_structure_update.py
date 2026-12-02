@@ -47,7 +47,7 @@ class TestUpdateApi:
     def test_mount_keeps_bootstrap_branches(self):
         body = _function_body(_source(), "mount")
         for token in ("highlightFrame(frame)", "shouldAutoLoad()",
-                      "autoLoadStructure()", "cfg.has_structure",
+                      "requestAutoStructure(", "cfg.has_structure",
                       "initViewer()", "select topology and trajectory"):
             assert token in body, token
 

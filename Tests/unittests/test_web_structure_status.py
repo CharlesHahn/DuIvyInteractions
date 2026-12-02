@@ -211,7 +211,7 @@ class TestFrontendStatus:
             assert field in merge, field
         decide = _function_body("decideAttach")
         assert "sameStructure(config)" in decide
-        assert "autoSwitchInPlace()" in decide
+        assert "requestAutoStructure(" in decide
 
     def test_router_resyncs_after_bfcache(self):
         text = ROUTER_JS.read_text(encoding="utf-8")

@@ -7,6 +7,7 @@ import math
 import os
 from collections import OrderedDict
 import secrets
+import shutil
 import tempfile
 import threading
 import time
@@ -23,6 +24,7 @@ from fastapi.responses import (
     FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
@@ -47,10 +49,7 @@ from ..visualizers.structure import (
     alignment_errors, cached_cif, cached_cif_gzip, interaction_expressions,
     load_universe, structure_fingerprint,
 )
-from .fsbrowse import (
-    BYTES_PER_KB, H5_SUFFIX, LIST_LIMIT, SIZE_DECIMALS, confine,
-    list_directory,
-)
+from .fsbrowse import H5_SUFFIX, confine, list_directory
 from .jobs import (
     ANY_PAIRING, DEFAULT_FF, DEFAULT_STRATEGY, FORCE_FIELDS, INTERACTIONS,
     PAIRINGS, STATUS_CANCELLED, STRATEGIES, Job, JobManager, parse_run_form,
@@ -121,6 +120,43 @@ PAIR_VIEWS = (PAIR_VIEW_CURVES, PAIR_VIEW_3D)
 PAIR_API_KEYS = ("pair_label", "idx", "n_pairs", "n_frames", "flags",
                  "existence", "pt_types", "groups", "summary", "figure",
                  "topology", "structure_mismatch")
+VIEW_CACHE_LIMIT = 32
+_VIEW_CACHE_LOCK = threading.Lock()
+_HOTSPOT_CACHE: "OrderedDict[Any, Any]" = OrderedDict()
+_AGGREGATE_CACHE: "OrderedDict[Any, Any]" = OrderedDict()
+
+
+def _cache_get(cache: "OrderedDict[Any, Any]", key: Any) -> Any:
+    """命中时提升 LRU 并返回值；未命中 None。"""
+    with _VIEW_CACHE_LOCK:
+        value = cache.get(key)
+        if value is not None:
+            cache.move_to_end(key)
+        return value
+
+
+def _cache_put(cache: "OrderedDict[Any, Any]", key: Any, value: Any) -> None:
+    with _VIEW_CACHE_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > VIEW_CACHE_LIMIT:
+            cache.popitem(last=False)
+
+
+def _clear_view_caches() -> None:
+    """清空热点/聚合 LRU（测试或数据变更时使用）。"""
+    with _VIEW_CACHE_LOCK:
+        _HOTSPOT_CACHE.clear()
+        _AGGREGATE_CACHE.clear()
+
+
+def _mtime_key(path: str) -> Any:
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return -1
+
+
 # base.html / index.html 存在内联脚本且不在本次授权范围内，故允许 inline
 # script；若将来把内联脚本外置，可收紧为 script-src 'self'。
 SECURITY_HEADERS = {
@@ -149,7 +185,6 @@ SESSION_CACHE_CONTROL = "no-store"
 IMMUTABLE_CACHE_CONTROL = "private, max-age=31536000, immutable"
 STRUCTURE_CHANGED_DETAIL = "structure changed; reload the page"
 STRUCTURE_REGISTRY_LIMIT = 4
-STRUCTURE_KEY_QUERY = "k"
 CACHE_CONTROL_HEADER = "Cache-Control"
 _AUTH_FAILURES: Dict[str, List[float]] = {}
 _AUTH_LOCK = threading.Lock()
@@ -163,6 +198,7 @@ def create_app(token: str = "", browse_mode: str = "picker", root: str = "",
                              "structure": None,
                              "structures": OrderedDict(),
                              "structure_lock": threading.RLock(),
+                             "batch_lock": threading.RLock(),
                              "structure_version": 0,
                              "browse_mode": browse_mode,
                              "root": root,
@@ -522,10 +558,10 @@ def _register_rows_api(app: FastAPI, state: Dict[str, Any]) -> None:
                  sort_by: str = "occupancy", sort_dir: str = "desc",
                  offset: str = "", limit: str = "") -> Dict[str, Any]:
         sort_by, sort_dir = _parse_sort(sort_by, sort_dir)
-        interaction = _get_interaction(state, name)
-        return _guard(lambda: _rows_view(
-            interaction, search, _parse_occupancy(min_occupancy), sort_by,
-            sort_dir, _parse_int(offset, ROWS_OFFSET_MIN),
+        h5_path, interaction = _find_interaction(_source(state)[1], name)
+        return _guard(lambda: _rows_view_cached(
+            h5_path, interaction, search, _parse_occupancy(min_occupancy),
+            sort_by, sort_dir, _parse_int(offset, ROWS_OFFSET_MIN),
             _parse_int(limit, ROWS_DEFAULT_LIMIT)))
 
 
@@ -545,6 +581,21 @@ def _matrix_window(payload: Dict[str, Any], limit: int,
     payload.update({"rows": window, "matched": len(rows), "offset": start,
                     "limit": capped, "returned": len(window)})
     return payload
+
+
+def _rows_view_cached(h5_path: str, interaction: Interaction, search: str,
+                     min_occupancy: float, sort_by: str, sort_dir: str,
+                     offset: int, limit: int) -> Dict[str, Any]:
+    """聚合行窗口缓存；键含 h5 mtime 与全部影响输出的参数。"""
+    key = ("rows", h5_path, _mtime_key(h5_path), search, min_occupancy,
+           sort_by, sort_dir, offset, limit)
+    cached = _cache_get(_AGGREGATE_CACHE, key)
+    if cached is not None:
+        return cached
+    view = _rows_view(interaction, search, min_occupancy, sort_by, sort_dir,
+                      offset, limit)
+    _cache_put(_AGGREGATE_CACHE, key, view)
+    return view
 
 
 def _rows_view(interaction: Interaction, search: str, min_occupancy: float,
@@ -621,8 +672,9 @@ def _register_pair_api(app: FastAPI, state: Dict[str, Any]) -> None:
         return _pair_api_body(_pair_payload(state, name, idx))
 
     @app.get("/api/pair/{name}/{idx}/panels", response_model=None)
-    def api_pair_panels(name: str, idx: int) -> Dict[str, Any]:
-        return _pair_panels(state, name, idx)
+    def api_pair_panels(name: str, idx: int,
+                        frame: int = 0) -> Dict[str, Any]:
+        return _pair_panels(state, name, idx, frame)
 
     @app.get("/api/frames/{name}/{idx}", response_model=None)
     def api_frames(name: str, idx: int, start: int = 0) -> Dict[str, Any]:
@@ -640,16 +692,12 @@ def _register_csv_api(app: FastAPI, state: Dict[str, Any]) -> None:
         it = _get_interaction(state, name)
         table = _guard(lambda: export_table(
             it, search, sort_by, sort_dir, _parse_occupancy(min_occupancy)))
-        filename = quote(f"{name}_summary.csv")
-        return Response(_to_csv(table), media_type="text/csv",
-                        headers={"Content-Disposition":
-                                 f"attachment; filename={filename}; "
-                                 f"filename*=UTF-8''{filename}"})
+        return _attachment_response(_to_csv(table), f"{name}_summary.csv",
+                                    "text/csv")
 
     @app.get("/download/pair-csv/{name}/{idx}", response_model=None)
     def download_pair_csv(name: str, idx: int) -> Response:
         it = _get_interaction(state, name)
-        _check_export_size(it)
         _check_export_size(
             it, int(it.n_frames) * (len(numeric_metrics(it)) + 3))
         if not 0 <= idx < it.n_pairs:
@@ -660,11 +708,8 @@ def _register_csv_api(app: FastAPI, state: Dict[str, Any]) -> None:
         writer = csv.writer(buffer)
         writer.writerow(columns)
         writer.writerows(rows)
-        filename = quote(f"dii-pair-{name}-{idx}.csv")
-        return Response(buffer.getvalue(), media_type="text/csv",
-                        headers={"Content-Disposition":
-                                 f'attachment; filename="{filename}"; '
-                                 f"filename*=UTF-8''{filename}"})
+        return _attachment_response(buffer.getvalue(),
+                                    f"dii-pair-{name}-{idx}.csv", "text/csv")
 
     @app.get("/download/export/{name}", response_model=None)
     def download_export(name: str) -> Response:
@@ -673,11 +718,10 @@ def _register_csv_api(app: FastAPI, state: Dict[str, Any]) -> None:
         if it.n_pairs == 0 or it.n_frames == 0:
             return JSONResponse({"detail": "nothing to export"},
                                 status_code=400)
-        filename = quote(f"dii-export-{name}.zip")
-        return Response(_export_archive(it), media_type="application/zip",
-                        headers={"Content-Disposition":
-                                 f'attachment; filename="{filename}"; '
-                                 f"filename*=UTF-8''{filename}"})
+        path, directory = _export_archive_file(it)
+        return _attachment_response(
+            "", f"dii-export-{name}.zip", "application/zip", path=path,
+            background=BackgroundTask(shutil.rmtree, directory, True))
 
 
 def _register_list_api(app: FastAPI, browse_mode: str, root: str) -> None:
@@ -696,48 +740,8 @@ def _register_list_api(app: FastAPI, browse_mode: str, root: str) -> None:
 
 def _list_entries(path: str, kind: str, root: str) -> dict:
     """目录列表：structure 只列结构后缀，dataset 只列 *.h5。"""
-    data = list_directory(path, root=root)
-    if kind != STRUCTURE_KIND:
-        return data
-    try:
-        files = _structure_files(Path(data["path"]), data["root"])
-    except OSError:
-        raise ValueError(f"cannot read directory: {path}") from None
-    kept = files[:max(LIST_LIMIT - len(data["dirs"]), 0)]
-    return {**data, "files": kept,
-            "truncated": len(data["dirs"]) + len(files) > LIST_LIMIT}
-
-
-def _structure_files(directory: Path, root: str) -> List[Dict[str, object]]:
-    """目录下的结构文件条目（后缀白名单，跳过越界符号链接，按名排序）。"""
-    base = Path(root) if root else None
-    files: List[Dict[str, object]] = []
-    for entry in sorted(directory.iterdir(), key=lambda item: item.name):
-        if entry.suffix.lower() not in STRUCTURE_SUFFIXES or not entry.is_file():
-            continue
-        if base is not None and not _inside_root(entry, base):
-            continue
-        size = _size_kb(entry)
-        if size is not None:
-            files.append({"name": entry.name, "size_kb": size})
-    return files
-
-
-def _inside_root(entry: Path, base: Path) -> bool:
-    """符号链接条目解析后是否仍在浏览边界内。"""
-    try:
-        resolved = entry.resolve()
-    except OSError:
-        return False
-    return resolved == base or resolved.is_relative_to(base)
-
-
-def _size_kb(entry: Path) -> Optional[float]:
-    """文件大小（KB，保留一位小数）；读取失败返回 None。"""
-    try:
-        return round(entry.stat().st_size / BYTES_PER_KB, SIZE_DECIMALS)
-    except OSError:
-        return None
+    suffixes = STRUCTURE_SUFFIXES if kind == STRUCTURE_KIND else None
+    return list_directory(path, root=root, suffixes=suffixes)
 
 
 def _register_pick_api(app: FastAPI, browse_mode: str) -> None:
@@ -876,6 +880,15 @@ def _structure_lock(state: Dict[str, Any]) -> "threading.RLock":
     if lock is None:
         lock = threading.RLock()
         state["structure_lock"] = lock
+    return lock
+
+
+def _batch_lock(state: Dict[str, Any]) -> "threading.RLock":
+    """批次状态锁（单测直接构造 state 时惰性补锁）。"""
+    lock = state.get("batch_lock")
+    if lock is None:
+        lock = threading.RLock()
+        state["batch_lock"] = lock
     return lock
 
 
@@ -1113,16 +1126,6 @@ def _interactions_payload(structure: Dict[str, Any], interaction: Interaction,
     }
 
 
-def _pair_interaction(state: Dict[str, Any], name: str,
-                      idx: int) -> Interaction:
-    """当前数据源中该类型第 idx 对（类型未知/对号越界 → 404）。"""
-    _, interaction = _find_interaction(_source(state)[1], name)
-    if not 0 <= idx < interaction.n_pairs:
-        raise HTTPException(status_code=404,
-                            detail=f"pair index out of range: {idx}")
-    return interaction
-
-
 SORT_FIELDS = ("occupancy", "label", "index")
 
 
@@ -1191,14 +1194,28 @@ def _batch_key(path: str) -> str:
 
 
 def _h5_source(state: Dict[str, Any], h5_path: str) -> str:
-    """h5 所属批次键：扫描 batch_items；找不到时回退到其父目录。"""
+    """h5 所属批次：多批次命中优先已有结构的批次，否则按批次顺序取首个。"""
     target = os.path.realpath(os.path.abspath(h5_path))
-    for source in state.get("sources") or []:
-        key = source["path"]
-        for entry in state.get("batch_items", {}).get(key, []):
-            if os.path.realpath(os.path.abspath(entry[1])) == target:
-                return key
-    return _batch_key(os.path.dirname(os.path.abspath(h5_path)))
+    with _structure_lock(state):
+        registry = state.get("structures") or {}
+        with _batch_lock(state):
+            matches = []
+            for source in state.get("sources") or []:
+                key = source["path"]
+                if any(os.path.realpath(os.path.abspath(entry[1])) == target
+                       for entry in state.get("batch_items", {}).get(key, [])):
+                    matches.append(key)
+        if not matches:
+            return _batch_key(os.path.dirname(os.path.abspath(h5_path)))
+        preferred = [key for key in matches if key in registry]
+        if preferred:
+            order = {key: index for index, key in enumerate(registry)}
+
+            def recency(key: str) -> Any:
+                version = registry[key].get("version")
+                return (0, version) if version is not None else (-1, order[key])
+            return max(preferred, key=recency)
+        return matches[0]
 
 
 def _structure_for(state: Dict[str, Any],
@@ -1246,40 +1263,44 @@ def _structure_by_key(state: Dict[str, Any],
 
 def _add_batch(state: Dict[str, Any], path: str,
                items: List[Tuple[str, str, Interaction]]) -> None:
-    """按路径追加/原位替换一个批次，并重建合并 items。"""
-    key = _batch_key(path)
-    if key not in state["batch_items"]:
-        state["sources"].append({"path": key, "name": Path(key).name})
-    state["batch_items"][key] = items
-    state["items"] = _merge_sources(state)
+    """按路径追加/原位替换一个批次，并重建合并 items（批次锁内）。"""
+    with _batch_lock(state):
+        key = _batch_key(path)
+        if key not in state["batch_items"]:
+            state["sources"].append({"path": key, "name": Path(key).name})
+        state["batch_items"][key] = items
+        state["items"] = _merge_sources(state)
 
 
 def _merge_sources(state: Dict[str, Any]) -> List[Tuple[str, str, Interaction]]:
     """按批次顺序合并当前全部批次的 items（跨批次重名自动去重）。"""
-    return merge_batches([state["batch_items"][source["path"]]
-                          for source in state["sources"]])
+    with _batch_lock(state):
+        return merge_batches([state["batch_items"][source["path"]]
+                              for source in state["sources"]])
 
 
 def _remove_batch(state: Dict[str, Any], path: str) -> RedirectResponse:
     """移除一个批次并跳回总览；未载入的路径带回提示。"""
     key = _batch_key(path)
-    if key not in state["batch_items"]:
-        return _select_error(f"batch not loaded: {path}")
-    with _structure_lock(state):
+    with _batch_lock(state):
+        if key not in state["batch_items"]:
+            return _select_error(f"batch not loaded: {path}")
         del state["batch_items"][key]
+        state["sources"] = [source for source in state["sources"]
+                            if source["path"] != key]
+        state["items"] = _merge_sources(state)
+    with _structure_lock(state):
         _forget_structure(state, key)
-    state["sources"] = [source for source in state["sources"]
-                        if source["path"] != key]
-    state["items"] = _merge_sources(state)
     return RedirectResponse("/", status_code=303)
 
 
 def _clear_batches(state: Dict[str, Any]) -> RedirectResponse:
     """清空全部批次并跳回总览（结构 registry 与 legacy 一并释放）。"""
-    with _structure_lock(state):
+    with _batch_lock(state):
         state["sources"] = []
         state["batch_items"] = {}
         state["items"] = []
+    with _structure_lock(state):
         state["structures"] = OrderedDict()
         state["structure"] = None
     return RedirectResponse("/", status_code=303)
@@ -1300,10 +1321,12 @@ def _select(state: Dict[str, Any], path: str, root: str = "") -> RedirectRespons
     if not items:
         return _select_error(f"no usable .h5 found: {path}")
     batch_key = _batch_key(str(target))
-    replacing = batch_key in state["batch_items"]
-    if replacing:
-        _forget_structure(state, batch_key)
-    _add_batch(state, str(target), items)
+    with _structure_lock(state):
+        with _batch_lock(state):
+            replacing = batch_key in state["batch_items"]
+            if replacing:
+                _forget_structure(state, batch_key)
+            _add_batch(state, str(target), items)
     add_recent(path)
     loaded = len({h5 for _, h5, _ in items})
     return _loaded_redirect(_source_files(str(target)), loaded)
@@ -1327,8 +1350,10 @@ def _reload_batch(state: Dict[str, Any], path: str,
         return _select_error(str(e))
     if not items:
         return _select_error(f"no usable .h5 found: {path}")
-    _forget_structure(state, batch_key)
-    _add_batch(state, str(target), items)
+    with _structure_lock(state):
+        with _batch_lock(state):
+            _forget_structure(state, batch_key)
+            _add_batch(state, str(target), items)
     loaded = len({h5 for _, h5, _ in items})
     return _loaded_redirect(_source_files(str(target)), loaded)
 
@@ -1390,25 +1415,28 @@ def _source_files(path: str) -> int:
 def _source(state: Dict[str, Any]
             ) -> Tuple[str, List[Tuple[str, str, Interaction]]]:
     """当前数据源的组合标签与合并 items；未载入时为 ("", [])。"""
-    sources = state.get("sources") or []
-    if not sources:
-        return "", []
-    paths = [source["path"] for source in sources]
-    return (paths[0] if len(paths) == 1 else " + ".join(paths)), state["items"]
+    with _batch_lock(state):
+        sources = state.get("sources") or []
+        if not sources:
+            return "", []
+        paths = [source["path"] for source in sources]
+        return ((paths[0] if len(paths) == 1 else " + ".join(paths)),
+                state["items"])
 
 
 def _batch_chunks(
         state: Dict[str, Any]
 ) -> List[Tuple[Dict[str, Any], List[Tuple[str, str, Interaction]]]]:
     """按批次切分合并 items（merge_batches 保持批次顺序与条数）。"""
-    merged = state.get("items") or []
-    chunks: List[Tuple[Dict[str, Any], List[Tuple[str, str, Interaction]]]] = []
-    offset = 0
-    for source in state["sources"]:
-        size = len(state["batch_items"][source["path"]])
-        chunks.append((source, merged[offset:offset + size]))
-        offset += size
-    return chunks
+    with _batch_lock(state):
+        merged = state.get("items") or []
+        chunks: List[Tuple[Dict[str, Any], List[Tuple[str, str, Interaction]]]] = []
+        offset = 0
+        for source in state.get("sources") or []:
+            size = len(state.get("batch_items", {}).get(source["path"], []))
+            chunks.append((source, merged[offset:offset + size]))
+            offset += size
+        return chunks
 
 
 def _type_entry(name: str, interaction: Interaction) -> Dict[str, Any]:
@@ -1432,31 +1460,11 @@ def _batch_groups(state: Dict[str, Any]) -> List[Dict[str, Any]]:
             for source, chunk in _batch_chunks(state)]
 
 
-def _dataset_of(state: Dict[str, Any], h5_path: str) -> str:
-    """该 h5 所属数据集的绝对路径（未匹配时回落当前数据源路径）。"""
-    for source in state.get("sources") or []:
-        if any(path == h5_path
-               for _, path, _ in state["batch_items"][source["path"]]):
-            return source["path"]
-    return _source(state)[0]
-
-
-def _ds_name(batches: Sequence[Dict[str, Any]]) -> str:
-    """顶栏数据源名：单批次用批名，多批次为首批名 + 其余数量。"""
-    if len(batches) == 1:
-        return batches[0]["name"]
-    return f"{batches[0]['name']} +{len(batches) - 1}"
-
-
 def _nav_source(path: str, items: List[Tuple[str, str, Interaction]],
                 active_type: str = "",
                 batches: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
-    """导航上下文（侧栏类型列表 + 当前数据源与批次）。"""
-    return {"types": type_summary(items),
-            "datasource": path or None,
-            "ds_name": _ds_name(batches) if batches
-            else (Path(path).name if path else ""),
-            "batches": list(batches),
+    """导航上下文（侧栏类型列表、批次与当前激活类型）。"""
+    return {"types": type_summary(items), "batches": list(batches),
             "active_type": active_type}
 
 
@@ -1487,11 +1495,26 @@ def _render_index(request: Request, state: Dict[str, Any], error: str,
     """总览页：按数据集分组的类型卡片；无数据时只展示两个入口。"""
     path, items = _source(state)
     return TEMPLATES.TemplateResponse(request, "index.html", {
-        "title": "overview", "cards": overview(items),
+        "title": "overview",
         "groups": _batch_groups(state), "recent": load_recent(),
         "error": error, "warning": warn, "browse_mode": browse_mode,
         **_nav_source(path, items, batches=_batch_summaries(state)),
     })
+
+
+def _aggregate_cached(h5_path: str, interaction: Interaction, search: str,
+                      sort_by: str, sort_dir: str, page: int,
+                      min_occupancy: float) -> Dict[str, Any]:
+    """聚合表页缓存；键含 h5 mtime 与全部影响输出的参数。"""
+    key = (h5_path, _mtime_key(h5_path), search, sort_by, sort_dir, page,
+           min_occupancy)
+    cached = _cache_get(_AGGREGATE_CACHE, key)
+    if cached is not None:
+        return cached
+    table = aggregate_table(interaction, search, sort_by, sort_dir, page,
+                            min_occupancy)
+    _cache_put(_AGGREGATE_CACHE, key, table)
+    return table
 
 
 def _render_type(request: Request, state: Dict[str, Any], name: str, search: str,
@@ -1503,7 +1526,8 @@ def _render_type(request: Request, state: Dict[str, Any], name: str, search: str
     h5_path, it = _find_interaction(items, name)
     clamped = _clamp_occupancy(min_occupancy)
     table = _attach_display_cells(
-        aggregate_table(it, search, sort_by, sort_dir, page, clamped))
+        _aggregate_cached(h5_path, it, search, sort_by, sort_dir, page,
+                          clamped))
     meta = interaction_meta(it, h5_path)
     return TEMPLATES.TemplateResponse(request, "type.html", {
         "title": name, "type": name, "search": search,
@@ -1527,8 +1551,7 @@ def _type_hotspot_context(state: Dict[str, Any], name: str, h5_path: str,
     """类型页热点面板上下文（该类型的全部残基，按 occupancy 降序）。"""
     rows = residue_hotspots([(name, h5_path, interaction)], type_filter=name)
     return {"hotspots_top": rows,
-            "hotspot_segments": hotspot_segments(rows),
-            "hotspot_ds": _dataset_of(state, h5_path)}
+            "hotspot_segments": hotspot_segments(rows)}
 
 
 def _render_hotspots(request: Request, state: Dict[str, Any], ds: str,
@@ -1598,10 +1621,18 @@ def _hotspot_rows(state: Dict[str, Any], source: Dict[str, Any],
                   include_water: bool) -> List[Dict[str, Any]]:
     """某数据集的残基热点行（已按类型/搜索过滤并排序）。"""
     items = state["batch_items"][source["path"]]
+    mtimes = tuple(_mtime_key(path) for _, path, _ in items)
+    key = (source["path"], mtimes, type_name, search, sort_by, sort_dir,
+           include_water)
+    cached = _cache_get(_HOTSPOT_CACHE, key)
+    if cached is not None:
+        return cached
     rows = residue_hotspots(
         items, _hotspot_type_filter(state, source, type_name), include_water)
-    return _sort_hotspot_rows(_filter_hotspot_rows(rows, search),
+    rows = _sort_hotspot_rows(_filter_hotspot_rows(rows, search),
                               sort_by, sort_dir)
+    _cache_put(_HOTSPOT_CACHE, key, rows)
+    return rows
 
 
 def _hotspot_type_filter(state: Dict[str, Any], source: Dict[str, Any],
@@ -1610,11 +1641,13 @@ def _hotspot_type_filter(state: Dict[str, Any], source: Dict[str, Any],
     if not type_name:
         return None
     items = state["batch_items"][source["path"]]
-    for name, h5_path, _ in state.get("items") or []:
+    for name, h5_path, global_item in state.get("items") or []:
         if name != type_name:
             continue
-        for local_name, local_path, _ in items:
-            if local_path == h5_path:
+        for local_name, local_path, local_item in items:
+            if (local_path == h5_path and
+                    local_item.interaction_type ==
+                    global_item.interaction_type):
                 return local_name
     raise HTTPException(
         status_code=404,
@@ -1671,11 +1704,8 @@ def _hotspots_download(state: Dict[str, Any], ds: str, type_name: str,
     field, direction = _parse_hotspot_sort(sort_by, sort_dir)
     rows = _hotspot_rows(state, source, type_name, search, field, direction,
                          include_water)
-    filename = quote(f"hotspots-{source['name']}.csv")
-    return Response(_hotspot_csv(rows), media_type="text/csv",
-                    headers={"Content-Disposition":
-                             f"attachment; filename=\"{filename}\"; "
-                             f"filename*=UTF-8''{filename}"})
+    return _attachment_response(_hotspot_csv(rows),
+                                f"hotspots-{source['name']}.csv", "text/csv")
 
 
 def _hotspot_csv(rows: List[Dict[str, Any]]) -> str:
@@ -1724,7 +1754,7 @@ def _pair_payload(state: Dict[str, Any], name: str,
     universe = structure["universe"] if structure else None
     run_meta = _pair_run_meta(h5_path)
     mismatch = bool(universe is not None) and (
-        _auto_attempt(structure, run_meta)
+        _structure_mismatch(structure, run_meta, it.n_frames)
         or bool(alignment_errors(universe, it, idx)))
     return {
         "pair_label": data["pair_label"], "idx": idx,
@@ -1739,7 +1769,8 @@ def _pair_payload(state: Dict[str, Any], name: str,
         "topology": _pair_topology(structure, it),
         "meta": data["groups"], "downsampled": data["downsampled"],
         "structure_mismatch": mismatch,
-        "structure_context": _structure_context(state, it, idx, h5_path),
+        "structure_context": _structure_context(
+            structure, it, idx, run_meta, mismatch),
     }
 
 
@@ -1779,10 +1810,10 @@ PAIR_PANEL_TEMPLATES = (("head", "_pair_head.html"),
                         ("groups", "_pair_groups.html"))
 
 
-def _pair_panels(state: Dict[str, Any], name: str,
-                 idx: int) -> Dict[str, Any]:
+def _pair_panels(state: Dict[str, Any], name: str, idx: int,
+                 frame: int = 0) -> Dict[str, Any]:
     """页内切 pair 所需的三段 HTML（与整页 include 同一上下文渲染）。"""
-    context = _pair_page_context(state, name, idx)
+    context = _pair_page_context(state, name, idx, frame=frame)
     panels = {key: TEMPLATES.get_template(template).render(context)
               for key, template in PAIR_PANEL_TEMPLATES}
     return {
@@ -1820,9 +1851,12 @@ def _get_interaction(state: Dict[str, Any], name: str) -> Interaction:
 
 
 def _structure_mismatch(structure: Optional[Dict[str, Any]],
-                        run_meta: Optional[Dict[str, str]]) -> bool:
-    """当前结构与 h5 记录的输入是否不一致（无结构 → True，无记录 → False）。"""
+                        run_meta: Optional[Dict[str, str]],
+                        n_frames: Optional[int] = None) -> bool:
+    """结构与 h5 记录/帧数是否不一致（无结构 → True，无记录 → False）。"""
     if structure is None:
+        return True
+    if n_frames is not None and int(structure.get("n_frames", n_frames)) != int(n_frames):
         return True
     if run_meta is None:
         return False
@@ -1834,6 +1868,7 @@ def _structure_mismatch(structure: Optional[Dict[str, Any]],
     current_key = str(structure.get("key", ""))
     if not current_key:
         return False
+    recorded = [_canonical_path(path) for path in recorded]
     recorded_key = structure_fingerprint(recorded[0], recorded[1])
     if not recorded_key:
         return True
@@ -1851,15 +1886,16 @@ def _auto_attempt(structure: Optional[Dict[str, Any]],
     return run_meta is not None and _structure_mismatch(structure, run_meta)
 
 
-def _structure_context(state: Dict[str, Any], interaction: Interaction,
-                       idx: int, h5_path: str = "") -> Dict[str, Any]:
-    """3D 视图上下文：结构状态 + existence 条 + 基团标签（pair/旧页共用）。"""
-    structure, run_meta = _structure_for(state, h5_path), _pair_run_meta(h5_path)
+def _structure_context(structure: Optional[Dict[str, Any]],
+                       interaction: Interaction, idx: int,
+                       run_meta: Optional[Dict[str, Any]] = None,
+                       mismatch: bool = False) -> Dict[str, Any]:
+    """3D 上下文（使用 pair 已解析的同一份结构快照）。"""
     topology = structure["topology"] if structure else ""
     trajectory = structure["trajectory"] if structure else ""
     return {
-        "n_frames": structure["n_frames"] if structure
-        else interaction.n_frames,
+        "n_frames": (structure["n_frames"]
+                     if structure and not mismatch else interaction.n_frames),
         "has_structure": structure is not None,
         "pair_label": get_exporter(interaction).get_pair_label(interaction,
                                                               idx),
@@ -1948,12 +1984,13 @@ def _render_job(request: Request, state: Dict[str, Any], job_id: str,
 
 
 def _job_view(job: Job) -> Dict[str, Any]:
-    """任务页所需视图（日志只取尾部 RUN_LOG_LINES 行）。"""
+    """任务页所需视图（日志尾部与 total 取自同一把锁的同代快照）。"""
+    lines, total = job.tail_snapshot(RUN_LOG_LINES)
     return {"id": job.id, "status": job.status,
             "summary": job.params.summary(),
             "params_preview": job.params.preview(),
-            "lines": job.lines()[-RUN_LOG_LINES:],
-            "lines_total": job.line_total(),
+            "lines": lines,
+            "lines_total": total,
             "returncode": job.returncode,
             "elapsed": _seconds(job.elapsed()),
             "output_dir": job.output_dir,
@@ -2034,15 +2071,13 @@ def _run_log_response(job: Job) -> Response:
     """任务日志：优先下载 job 输出目录下的 dii-run.log，否则内存日志。"""
     log_path = Path(job.output_dir) / RUN_LOG_FILENAME
     if job.output_dir and log_path.is_file():
-        return FileResponse(log_path, media_type="text/plain",
-                            filename=RUN_LOG_FILENAME)
+        return _attachment_response("", RUN_LOG_FILENAME, "text/plain",
+                                    path=log_path, utf8=False)
     body = "\n".join(job.lines())
     if body:
         body += "\n"
-    filename = f"dii-run-{job.id}.log"
-    return Response(body, media_type="text/plain",
-                    headers={"Content-Disposition":
-                             f'attachment; filename="{filename}"'})
+    return _attachment_response(body, f"dii-run-{job.id}.log", "text/plain",
+                                utf8=False)
 
 
 def _sanitize_csv_file(path: str) -> None:
@@ -2085,51 +2120,69 @@ def _safe_token(value: Any, fallback: str) -> str:
     return cleaned
 
 
-def _export_archive(interaction: Interaction) -> bytes:
-    """单类型 xvg/xpm/csv 打包为 zip（只用系统临时目录）。"""
+def _export_archive_file(interaction: Interaction) -> Tuple[Path, str]:
+    """单类型 xvg/xpm/csv 写入临时目录并打包为 zip 文件（流式返回）。"""
     exporter = get_exporter(interaction)
     stem = _safe_token(interaction.interaction_type, "interaction")
-    with tempfile.TemporaryDirectory() as directory:
-        used = set()
-        count_name = f"{stem}_count.xvg"
-        exporter.save_xvg_count(interaction,
-                                os.path.join(directory, count_name))
-        used.add(count_name)
-        reserved = {"count", "existence", "summary", "type"}
-        for metric in numeric_metrics(interaction):
-            safe_metric = _safe_token(metric, "metric")
-            name = f"{stem}_{safe_metric}.xvg"
-            if safe_metric in reserved or name in used:
-                name = f"{stem}_metric_{safe_metric}.xvg"
-            index = 2
-            while name in used:
-                name = f"{stem}_metric_{safe_metric}_{index}.xvg"
-                index += 1
-            exporter.save_xvg(interaction, metric,
-                              os.path.join(directory, name))
-            used.add(name)
-        exporter.save_xpm(interaction, os.path.join(
-            directory, f"{stem}_existence.xpm"))
-        if interaction.interaction_type == "pi_stacking":
-            exporter.save_xpm_stacking_type(interaction, os.path.join(
-                directory, f"{stem}_type.xpm"))
-        summary_name = f"{stem}_summary.csv"
-        exporter.to_csv_summary(interaction,
-                                os.path.join(directory, summary_name))
-        _sanitize_csv_file(os.path.join(directory, summary_name))
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            for entry in sorted(os.listdir(directory)):
+    directory = tempfile.mkdtemp(prefix="dii-export-")
+    used = set()
+    count_name = f"{stem}_count.xvg"
+    exporter.save_xvg_count(interaction,
+                            os.path.join(directory, count_name))
+    used.add(count_name)
+    reserved = {"count", "existence", "summary", "type"}
+    for metric in numeric_metrics(interaction):
+        safe_metric = _safe_token(metric, "metric")
+        name = f"{stem}_{safe_metric}.xvg"
+        if safe_metric in reserved or name in used:
+            name = f"{stem}_metric_{safe_metric}.xvg"
+        index = 2
+        while name in used:
+            name = f"{stem}_metric_{safe_metric}_{index}.xvg"
+            index += 1
+        exporter.save_xvg(interaction, metric,
+                          os.path.join(directory, name))
+        used.add(name)
+    exporter.save_xpm(interaction, os.path.join(
+        directory, f"{stem}_existence.xpm"))
+    if interaction.interaction_type == "pi_stacking":
+        exporter.save_xpm_stacking_type(interaction, os.path.join(
+            directory, f"{stem}_type.xpm"))
+    summary_name = f"{stem}_summary.csv"
+    exporter.to_csv_summary(interaction,
+                            os.path.join(directory, summary_name))
+    _sanitize_csv_file(os.path.join(directory, summary_name))
+    archive_path = Path(directory) / "export.zip"
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for entry in sorted(os.listdir(directory)):
+            if entry != archive_path.name:
                 archive.write(os.path.join(directory, entry), arcname=entry)
-    return buffer.getvalue()
+    return archive_path, directory
+
+
+def _attachment_response(body: str, filename: str, media_type: str, *,
+                         path: Optional[Path] = None,
+                         background: Any = None,
+                         utf8: bool = True) -> Response:
+    """统一下载响应：quoted Content-Disposition；可选文件/后台清理。"""
+    encoded = quote(filename)
+    disposition = f'attachment; filename="{encoded}"'
+    if utf8:
+        disposition += f"; filename*=UTF-8''{encoded}"
+    headers = {"Content-Disposition": disposition}
+    if path is not None:
+        return FileResponse(path, media_type=media_type, headers=headers,
+                            background=background)
+    return Response(body, media_type=media_type, headers=headers)
 
 
 def _to_csv(table: Dict[str, Any]) -> str:
     """表格数据 → CSV 字符串（含表头；字符串单元格做公式注入防护）。"""
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow([csv_safe_cell(value) for value in table["columns"]])
+    writer.writerow([_safe_parsed_csv(str(value))
+                     for value in table["columns"]])
     for row in table["rows"]:
-        writer.writerow([csv_safe_cell(row[column])
+        writer.writerow([_safe_parsed_csv(str(row[column]))
                          for column in table["columns"]])
     return buffer.getvalue()

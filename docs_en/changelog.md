@@ -33,6 +33,15 @@
 - 3D playback/speed/screenshots are back on Mol*'s native controls/panels; the custom buttons and implementation are removed
 - PNG error messages dismiss automatically after 4 s instead of staying pinned
 
+### Global Review Fixes
+
+- folder-browser `browse` delegation no longer hits the run page (scoped to `#structureForm`)
+- `_structure_mismatch`: relative/absolute path fingerprints unified; pair single snapshot and frame-count consistency
+- hot-spot type filtering fixed for multi-Interaction h5 files
+- pair CSV 413 false positives, negative-number CSV prefixing, job log line loss, rows counting
+- pjax whole-page CSP upgrade, `data-once` onload registration, async navigation generations, teardown, pair-switch breadcrumb/frame/legend
+- dead code removal, modal/recent-jobs partial deduplication
+
 ## v0.2.0 (2026-11-29)
 
 ### Web visualization

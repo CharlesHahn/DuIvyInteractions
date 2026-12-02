@@ -55,7 +55,7 @@ def test_template_uses_urlencoded_type_and_idx():
 def test_pair_js_exports_chart_png():
     source = PAIR_JS.read_text(encoding="utf-8")
     assert "Plotly.downloadImage(chart, {" in source
-    assert 'filename: "dii-pair"' in source
+    assert 'filename: "dii-pair-" + cfg.type + "-" + cfg.idx' in source
     assert 'format: "png"' in source
     assert "saveDataUrl" not in source
     assert "downloadChartPng" in _function_body("bindChartDownload")

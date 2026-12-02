@@ -316,7 +316,7 @@ class TestNavAndGroups:
         assert [c["type"] for c in groups[1]["cards"]] == [SUFFIXED,
                                                           "pi_stacking"]
 
-    def test_index_context_keeps_merged_cards(self, monkeypatch, loaded):
+    def test_index_context_uses_grouped_cards_only(self, monkeypatch, loaded):
         client, _ = loaded
         captured = {}
         original = web_app.TEMPLATES.TemplateResponse
@@ -327,7 +327,7 @@ class TestNavAndGroups:
 
         monkeypatch.setattr(web_app.TEMPLATES, "TemplateResponse", capture)
         assert client.get("/").status_code == 200
-        assert len(captured["cards"]) == 4
+        assert "cards" not in captured
         assert len(captured["groups"]) == 2
 
     def test_index_context_has_shell_extras(self, monkeypatch, loaded):

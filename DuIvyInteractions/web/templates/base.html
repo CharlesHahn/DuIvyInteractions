@@ -135,13 +135,13 @@
       timer = setTimeout(function () { toast.classList.add('hidden'); }, 4000);
     }
   };
-  var bannerCloses = document.querySelectorAll('.banner-close');
-  for (var i = 0; i < bannerCloses.length; i++) {
-    bannerCloses[i].addEventListener('click', function () {
-      var banner = this.parentNode;
-      if (banner) banner.classList.add('hidden');
-    });
-  }
+  document.addEventListener('click', function (event) {
+    var button = event.target && event.target.closest
+      ? event.target.closest('.banner-close') : null;
+    if (!button) return;
+    var banner = button.parentNode;
+    if (banner) banner.classList.add('hidden');
+  });
 })();
 </script>
 <script src="/static/load.js"></script>

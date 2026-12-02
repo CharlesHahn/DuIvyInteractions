@@ -1,0 +1,18 @@
+{# 最近任务列表：run.html 与 job.html 共用；job 页通过 extra_class 额外加 job-recent。 #}
+{% if recent_jobs %}
+<div class="panel run-recent{% if extra_class | default('') %} {{ extra_class }}{% endif %}">
+  <h2>recent jobs</h2>
+  <ul class="run-recent-list">
+    {% for item in recent_jobs %}
+    <li class="run-recent-item">
+      <a class="run-recent-link" href="/run/{{ item.id | urlencode }}">
+        <span class="job-state job-state-{{ item.status }}">{{ item.status }}</span>
+        <span class="run-recent-summary">{{ item.summary }}</span>
+        <span class="run-recent-elapsed">{{ item.elapsed }}s</span>
+        <span class="run-recent-output mono">{{ item.output }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}

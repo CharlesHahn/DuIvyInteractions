@@ -14,8 +14,8 @@ import pytest
 from DuIvyInteractions.core.datas import AtomData, Group, Interaction
 from DuIvyInteractions.visualizers import (
     hotspot_segments, parse_datasource, residue_hotspots)
-from DuIvyInteractions.visualizers.data import (
-    DISTANCE_METRIC_BY_TYPE, _dominant_type)
+from DuIvyInteractions.visualizers.data import DISTANCE_METRIC_BY_TYPE
+from DuIvyInteractions.visualizers.hotspots import _dominant_type
 
 FRAMES = 4
 H5_DATA_DIR = Path(__file__).parent.parent / "interaction_h5data"

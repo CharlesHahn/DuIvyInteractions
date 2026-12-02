@@ -17,6 +17,13 @@
   };
   var frames = null;      /* {el, state}：帧表分页上下文（切 pair 后重置） */
   var switching = false;  /* 防重复点击 */
+  var framesSeq = 0;      /* 帧表请求代次：旧响应丢弃 */
+
+  function navSeq() {
+    return window.DiiRouter &&
+      typeof window.DiiRouter.navigationSeq === "function"
+      ? window.DiiRouter.navigationSeq() : 0;
+  }
 
   renderChart();
   renderFrames();
@@ -61,7 +68,7 @@
     /* 官方下载 API：内部走 toImage，由 Plotly 自己触发浏览器下载 */
     var pending = Plotly.downloadImage(chart, {
       format: "png",
-      filename: "dii-pair",
+      filename: "dii-pair-" + cfg.type + "-" + cfg.idx,
       width: 1200,
       height: 480
     });
@@ -97,14 +104,23 @@
   }
 
   function loadFramePage(el, state) {
+    var seq = ++framesSeq;
+    var nav = navSeq();
     el.prev.disabled = true;
     el.next.disabled = true;
     fetch("/api/frames/" + encodeURIComponent(cfg.type) + "/" + cfg.idx +
           "?start=" + state.start)
       .then(readJson)
-      .then(function (data) { fillFrameTable(el, state, data); })
+      .then(function (data) {
+        if (seq !== framesSeq || nav !== navSeq()) return;
+        fillFrameTable(el, state, data);
+      })
       .catch(function (error) {
+        if (seq !== framesSeq || nav !== navSeq()) return;
         el.table.textContent = "failed to load frames: " + error;
+        /* 失败时按当前分页恢复按钮，避免卡死 */
+        el.prev.disabled = state.start <= 0;
+        el.next.disabled = state.next === null;
       });
   }
 
@@ -212,19 +228,25 @@
   }
 
   function panelUrl(idx) {
-    return "/api/pair/" + encodeURIComponent(cfg.type) + "/" + idx +
+    var url = "/api/pair/" + encodeURIComponent(cfg.type) + "/" + idx +
       "/panels";
+    var frame = frameParam();
+    if (frame !== "") url += "?frame=" + encodeURIComponent(frame);
+    return url;
   }
 
   function switchPair(target) {
     target = parseInt(target, 10);
     if (switching || isNaN(target)) return;
     if (target < 0 || target >= cfg.n_pairs) return;
+    var nav = navSeq();
     switching = true;
     fetch(panelUrl(target)).then(readJson).then(function (panels) {
+      if (nav !== navSeq()) return null;
       applyPanels(panels);
       return applyPairData(panels.data, target);
     }).catch(function (error) {
+      if (nav !== navSeq()) return;
       console.warn("[dii] pair switch failed", error);
       toast("failed to switch pair: " + (error && error.message
         ? error.message : error));
@@ -251,6 +273,7 @@
   function applyPairData(payload, target) {
     cfg.idx = target;
     if (payload.n_pairs) cfg.n_pairs = payload.n_pairs;
+    if (payload.n_frames) cfg.n_frames = payload.n_frames;
     if (payload.pair_label) cfg.pair_label = payload.pair_label;
     /* 页内切 pair 后 CSV 必须指向新 pair（否则导出的是上一对） */
     var csv = document.getElementById("pairCsv");
@@ -264,6 +287,7 @@
       loadFramePage(frames.el, frames.state);
     }
     reactChart(payload.figure);
+    syncPairChrome(target);
     syncHistory(target);
     syncNav();
     return updateStructure(payload);
@@ -294,9 +318,34 @@
     });
   }
 
+  /* 面包屑的 pair 段与 document.title 跟随页内切换（panels 之外的页面框架） */
+  function syncPairChrome(target) {
+    var crumb = document.querySelector("main.content .breadcrumb");
+    if (crumb) {
+      var spans = crumb.querySelectorAll("span");
+      var last = spans.length ? spans[spans.length - 1] : null;
+      if (last) last.textContent = "pair " + (target + 1);
+    }
+    var label = cfg.pair_label ? String(cfg.pair_label) : "";
+    document.title = "DII · " + (label || ("pair " + (target + 1)));
+  }
+
+  function frameParam() {
+    var query = window.location.search || "";
+    var match = /[?&]frame=([^&]*)/.exec(query);
+    if (!match) return "";
+    try {
+      return decodeURIComponent(match[1]);
+    } catch (error) {
+      return match[1];
+    }
+  }
+
   function syncHistory(target) {
     if (!window.history || typeof history.replaceState !== "function") return;
     var url = "/pair/" + encodeURIComponent(cfg.type) + "/" + target;
+    var frame = frameParam();
+    if (frame !== "") url += "?frame=" + encodeURIComponent(frame);
     try {
       history.replaceState(null, "", url);
     } catch (error) {

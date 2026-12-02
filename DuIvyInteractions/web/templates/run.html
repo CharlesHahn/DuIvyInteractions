@@ -105,49 +105,10 @@
   </div>
 </form>
 
-{% if recent_jobs %}
-<div class="panel run-recent">
-  <h2>recent jobs</h2>
-  <ul class="run-recent-list">
-    {% for item in recent_jobs %}
-    <li class="run-recent-item">
-      <a class="run-recent-link" href="/run/{{ item.id | urlencode }}">
-        <span class="job-state job-state-{{ item.status }}">{{ item.status }}</span>
-        <span class="run-recent-summary">{{ item.summary }}</span>
-        <span class="run-recent-elapsed">{{ item.elapsed }}s</span>
-        <span class="run-recent-output mono">{{ item.output }}</span>
-      </a>
-    </li>
-    {% endfor %}
-  </ul>
-</div>
-{% endif %}
+{% include "_recent_jobs.html" %}
 
 {% if browse == "server" %}
-<div class="filepick-modal hidden" id="filepickModal" data-root="{{ root | default('') }}">
-  <div class="filepick-panel" role="dialog" aria-modal="true" aria-labelledby="filepickTitle">
-    <div class="filepick-head">
-      <h2 class="filepick-title" id="filepickTitle">select structure file</h2>
-      <button class="btn btn-sm filepick-close" type="button" id="filepickClose">×</button>
-    </div>
-    <div class="filepick-body">
-      <div class="filepick-path-row">
-        <button class="btn btn-sm filepick-up" type="button" id="filepickUp">↑ up</button>
-        <input type="text" class="filepick-path-input" id="filepickPath" placeholder="folder path" autocomplete="off">
-        <button class="btn btn-sm filepick-go" type="button" id="filepickGo">go</button>
-      </div>
-      <p class="filepick-current" id="filepickCurrent"></p>
-      <div class="filepick-list" id="filepickList"></div>
-      <p class="filepick-note hidden" id="filepickNote"></p>
-      <p class="filepick-error hidden" id="filepickError"></p>
-    </div>
-    <div class="filepick-foot">
-      <button class="btn btn-sm" type="button" id="filepickUseFolder" disabled>use this folder</button>
-      <button class="btn btn-sm" type="button" id="filepickUse" disabled>use this file</button>
-      <button class="btn btn-sm" type="button" id="filepickCancel">cancel</button>
-    </div>
-  </div>
-</div>
+{% include "_filepick_modal.html" %}
 {% endif %}
 {% endblock %}
 

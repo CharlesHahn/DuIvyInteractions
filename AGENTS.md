@@ -69,7 +69,7 @@ DuIvyInteraction/
 │   ├── DII.py                    # 命令行入口（dii run / dii export / dii web）
 │   ├── utils/                    # （空，待实现）
 │   └── visualizers/              # Web 可视化纯函数层：data.py(聚合/矩阵/热点), figures.py(图表 JSON), structure.py(3D/拓扑导出), __init__.py
-├── Tests/                        # 单元测试（unittests/ 含 29 个 test_web_*.py Web 测试）
+├── Tests/                        # 单元测试（unittests/ 含 50 个 test_web_*.py Web 测试）
 │   ├── unittests/                # 单元测试用例（含 3 力场真实集成测试）
 │   ├── test_MD_case_amber/       # Amber 真实测试数据（KRAS-RBD D927，已追踪）
 │   ├── test_MD_case_gromos/      # GROMOS 真实测试数据（53A6 蛋白+6 配体，已追踪）
@@ -154,9 +154,9 @@ per_frame 基线一致：67 对/749 对-帧（per_frame 2351 对 vs two_pass 236
 - **策略一（per_tuple）不跑**：`Tests/unittests/test_*.py`（**无策略后缀** = per_tuple 策略）处于"**可能被舍弃**"状态。跑测试时**跳过**策略一，只跑策略二（`*_per_frame.py`）与策略三（`*_two_pass.py`）。
 - 跑"全量测试"用**显式文件列表**（剔除无后缀的 `test_<type>.py`），不要 `pytest Tests/unittests/` 无差别跑。
 - per_tuple 与 per_frame/two_pass 共用同一基团集合（Group 由同一 Identifier 产出），基团修复后只需同步 per_frame/two_pass 的断言基线。
-- **Web 测试**：显式文件列表为 `Tests/unittests/test_web_*.py`（29 个）+ `test_residue_hotspots.py` + `test_h5_run_meta.py`。
+- **Web 测试**：显式文件列表为 `Tests/unittests/test_web_*.py`（50 个）+ `test_residue_hotspots.py` + `test_h5_run_meta.py`（共 52 个文件，pytest 收集约 1300 项）。
 - **Web 测试环境**：用 `/home/hanyl/.micromamba/envs/mamba/bin/python -m pytest`（该环境有 pytest / MDAnalysis 2.10 / 可读 tpr）；DIP 环境没有 pytest。
-- Web 测试是纯服务端 + 静态断言（无浏览器），不要新增需要浏览器的测试。
+- Web 测试是纯服务端 + 静态断言（无浏览器），不要新增需要浏览器的测试；其中 `test_web_load_modal.py` 与 `test_web_structure_race.py` 在 `node` 可用时用 `node -e` 执行前端脚本里的真实函数做校验，`node` 缺失时自动 skip。
 
 ## 常用命令
 

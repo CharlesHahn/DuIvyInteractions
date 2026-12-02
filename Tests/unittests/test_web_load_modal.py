@@ -423,6 +423,6 @@ class TestBanners:
 
     def test_base_inline_script_hides_banner(self):
         source = BASE_HTML.read_text(encoding="utf-8")
-        assert "querySelectorAll('.banner-close')" in source
+        assert "closest('.banner-close')" in source
         assert "classList.add('hidden')" in source
         assert "parentNode" in source

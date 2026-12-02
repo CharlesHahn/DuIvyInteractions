@@ -148,10 +148,21 @@ def test_pair_csv_too_large_returns_413(monkeypatch):
     from DuIvyInteractions.web import app as web_app
 
     monkeypatch.setattr(web_app, "_get_interaction",
-                        lambda state, name: _fake_interaction(5000, 5000))
+                        lambda state, name: _fake_interaction(1, 10_000_000))
     response = _client().get("/download/pair-csv/huge/0")
     assert response.status_code == 413
     assert "export too large" in response.json()["detail"]
+
+
+def test_pair_csv_small_frames_ignores_huge_pair_count(monkeypatch):
+    from DuIvyInteractions.web import app as web_app
+
+    monkeypatch.setattr(web_app, "_get_interaction",
+                        lambda state, name: _fake_interaction(300000, 100))
+    monkeypatch.setattr(web_app, "pair_csv_table",
+                        lambda interaction, idx: (["frame"], [[0]]))
+    response = _client().get("/download/pair-csv/large/0")
+    assert response.status_code == 200
 
 
 def test_pair_csv_boundary_passes(monkeypatch):

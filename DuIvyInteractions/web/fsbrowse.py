@@ -2,7 +2,7 @@
 """服务端目录浏览的纯函数层：列出直接子目录与 *.h5 文件。"""
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 LIST_LIMIT = 500  # 单次返回的条目上限
 H5_SUFFIX = ".h5"
@@ -25,12 +25,14 @@ def confine(root: str, path: str) -> Path:
     return resolved
 
 
-def list_directory(path: str, limit: int = LIST_LIMIT, root: str = "") -> dict:
-    """列出目录的直接子目录与 *.h5 文件，条目总数受 limit 限制。"""
+def list_directory(path: str, limit: int = LIST_LIMIT, root: str = "",
+                   suffixes: Optional[Sequence[str]] = None) -> dict:
+    """列出直接子目录与指定后缀文件（缺省 *.h5），总数受 limit 限制。"""
     directory = _checked(confine(root, path), path)
     base = _base(root)
     try:
-        dirs, files = _subdirs(directory, base), _h5_files(directory, base)
+        dirs = _subdirs(directory, base)
+        files = _files(directory, base, suffixes)
     except OSError:
         raise ValueError(f"cannot read directory: {path}") from None
     kept_dirs = dirs[:max(limit, 0)]
@@ -80,7 +82,7 @@ def _rel(directory: Path, base: Optional[Path]) -> str:
 def _subdirs(directory: Path, base: Optional[Path]) -> List[str]:
     """直接子目录名（跳过隐藏目录与越界符号链接，按小写名排序）。"""
     names = [entry.name for entry in directory.iterdir()
-             if _visible_dir(entry) and _inside_base(entry, base)]
+             if _visible_dir(entry) and is_inside(base, entry)]
     return sorted(names, key=str.lower)
 
 
@@ -89,7 +91,7 @@ def _visible_dir(entry: Path) -> bool:
     return not entry.name.startswith(HIDDEN_PREFIX) and entry.is_dir()
 
 
-def _inside_base(entry: Path, base: Optional[Path]) -> bool:
+def is_inside(base: Optional[Path], entry: Path) -> bool:
     """符号链接条目解析后是否仍在浏览边界内（无边界时直接放行）。"""
     if base is None:
         return True
@@ -100,24 +102,30 @@ def _inside_base(entry: Path, base: Optional[Path]) -> bool:
     return resolved == base or resolved.is_relative_to(base)
 
 
-def _h5_files(directory: Path,
-              base: Optional[Path]) -> List[Dict[str, object]]:
-    """直接 *.h5 文件（跳过越界符号链接，按名字排序；大小读取失败的文件跳过）。"""
+
+def _files(directory: Path, base: Optional[Path],
+           suffixes: Optional[Sequence[str]]) -> List[Dict[str, object]]:
+    """指定后缀的直接文件（跳过越界符号链接；大小读取失败跳过）。"""
+    allowed = ({suffix.lower() for suffix in suffixes}
+               if suffixes else {H5_SUFFIX})
     files: List[Dict[str, object]] = []
     for entry in sorted(directory.iterdir(), key=lambda item: item.name):
-        if entry.suffix.lower() != H5_SUFFIX or not entry.is_file():
+        if entry.suffix.lower() not in allowed or not entry.is_file():
             continue
-        if not _inside_base(entry, base):
+        if not is_inside(base, entry):
             continue
-        size_kb = _size_kb(entry)
-        if size_kb is not None:
-            files.append({"name": entry.name, "size_kb": size_kb})
+        size = _size_kb(entry)
+        if size is not None:
+            files.append({"name": entry.name, "size_kb": size})
     return files
 
 
-def _size_kb(entry: Path) -> Optional[float]:
+def size_kb(entry: Path) -> Optional[float]:
     """文件大小（KB，保留一位小数）；读取失败返回 None。"""
     try:
         return round(entry.stat().st_size / BYTES_PER_KB, SIZE_DECIMALS)
     except OSError:
         return None
+
+
+_size_kb = size_kb

@@ -64,8 +64,9 @@ def test_pair_csv_endpoint_escapes_stacking_type(monkeypatch):
 
 
 def test_aggregate_csv_endpoint_escapes_cells(monkeypatch):
-    table = {"columns": ["pair_label", "occupancy"],
-             "rows": [{"pair_label": "=cmd", "occupancy": 0.5}]}
+    table = {"columns": ["pair_label", "occupancy", "avg_x"],
+             "rows": [{"pair_label": "=cmd", "occupancy": 0.5,
+                       "avg_x": "-1.25"}]}
     monkeypatch.setattr(web_app, "_get_interaction",
                         lambda state, name: SimpleNamespace())
     monkeypatch.setattr(web_app, "export_table", lambda *args, **kwargs: table)
@@ -73,6 +74,8 @@ def test_aggregate_csv_endpoint_escapes_cells(monkeypatch):
     assert response.status_code == 200
     assert "'=cmd" in response.text
     assert "0.5" in response.text
+    assert "-1.25" in response.text
+    assert "'-1.25" not in response.text
 
 
 def test_hotspot_csv_endpoint_escapes_label_and_types(monkeypatch):

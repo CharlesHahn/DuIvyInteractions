@@ -467,6 +467,8 @@
       firstPoll: true,
       timer: null
     };
+    /* pjax 离场时清理轮询；每次重入只更新这个引用，不重复注册 */
+    window.__diiActiveJobState = state;
     if (state.cancelBtn) {
       state.cancelBtn.addEventListener("click", function () { cancelJob(state); });
     }
@@ -479,6 +481,20 @@
       return;
     }
     schedulePoll(state);
+  }
+
+  if (!window.__diiRunRouterBound) {
+    window.__diiRunRouterBound = true;
+    if (window.DiiRouter &&
+        typeof window.DiiRouter.onBeforeSwap === "function") {
+      window.DiiRouter.onBeforeSwap(function () {
+        var active = window.__diiActiveJobState;
+        if (active && active.timer) {
+          clearTimeout(active.timer);
+          active.timer = null;
+        }
+      });
+    }
   }
 
   initFormPage();

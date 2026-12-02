@@ -128,12 +128,18 @@ def test_export_too_large_returns_413(monkeypatch):
     assert "export too large" in response.json()["detail"]
 
 
-def test_export_boundary_passes(monkeypatch):
+def test_export_boundary_passes(monkeypatch, tmp_path):
+    directory = tmp_path / "boundary"
+    directory.mkdir()
+    archive = directory / "export.zip"
+    archive.write_bytes(b"PK")
     monkeypatch.setattr(web_app, "_get_interaction",
                         lambda state, name: _fake_interaction(4000, 5000))
-    monkeypatch.setattr(web_app, "_export_archive", lambda value: b"PK")
+    monkeypatch.setattr(web_app, "_export_archive_file",
+                        lambda value: (archive, str(directory)))
     response = _client().get("/download/export/boundary")
     assert response.status_code == 200
+    assert not directory.exists()
 
 
 # ============================================================
@@ -200,3 +206,34 @@ def test_unsafe_interaction_type_cannot_escape_temp(monkeypatch):
         assert "/" not in name and "\\" not in name
         assert '"' not in name and "\n" not in name
         assert ".." not in name
+
+
+def test_export_temp_directory_is_removed(monkeypatch, tmp_path):
+    created = []
+    real_mkdtemp = web_app.tempfile.mkdtemp
+
+    def tracked(*args, **kwargs):
+        directory = real_mkdtemp(*args, dir=str(tmp_path), **kwargs)
+        created.append(Path(directory))
+        return directory
+
+    monkeypatch.setattr(web_app.tempfile, "mkdtemp", tracked)
+    response = _client().get("/download/export/pi_stacking")
+    assert response.status_code == 200
+    assert created
+    assert all(not path.exists() for path in created)
+
+
+def test_concurrent_export_requests_do_not_interfere():
+    from concurrent.futures import ThreadPoolExecutor
+
+    def fetch(_):
+        client = _client()
+        response = client.get("/download/export/pi_stacking")
+        return response.status_code, zipfile.ZipFile(
+            io.BytesIO(response.content)).namelist()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(fetch, range(2)))
+    assert all(status == 200 for status, _ in results)
+    assert results[0][1] == results[1][1]
