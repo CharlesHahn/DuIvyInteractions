@@ -165,6 +165,7 @@ def create_app(token: str = "", browse_mode: str = "picker", root: str = "",
                              "structure_lock": threading.RLock(),
                              "structure_version": 0,
                              "browse_mode": browse_mode,
+                             "root": root,
                              "jobs": manager}
     app = FastAPI(title="DII Web", docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=_job_lifespan(manager))
@@ -406,9 +407,8 @@ def _register_run_page(app: FastAPI, state: Dict[str, Any], browse_mode: str,
     """计算发起页、任务详情页与表单提交。"""
 
     @app.get("/run", response_class=HTMLResponse)
-    def run_page(request: Request, error: str = "", h5: str = "",
-                 job: str = "") -> Response:
-        return _render_run(request, state, browse_mode, root, error, h5, job)
+    def run_page(request: Request, error: str = "", job: str = "") -> Response:
+        return _render_run(request, state, browse_mode, root, error, job)
 
     @app.get("/run/{job_id}", response_class=HTMLResponse)
     def job_page(request: Request, job_id: str) -> Response:
@@ -848,17 +848,7 @@ def _register_run_api(app: FastAPI, state: Dict[str, Any]) -> None:
     def download_run_log(job_id: str) -> Response:
         return _run_log_response(_job_or_404(state["jobs"], job_id))
 
-    @app.get("/download/run-log", response_model=None)
-    def download_run_log_path(path: str = "") -> Response:
-        try:
-            target = confine(state["jobs"].root, path)
-        except ValueError as error:
-            return JSONResponse({"detail": str(error)}, status_code=400)
-        log_path = target / RUN_LOG_FILENAME
-        if not log_path.is_file():
-            return JSONResponse({"detail": "run log not found"}, status_code=404)
-        return FileResponse(log_path, media_type="text/plain",
-                            filename=RUN_LOG_FILENAME)
+
 
 
 def _select_structure(state: Dict[str, Any], root: str, topology: str,
@@ -1480,6 +1470,7 @@ def _page_nav(state: Dict[str, Any], active_type: str = "") -> Dict[str, Any]:
     """页面上下文 = 导航上下文 + 外壳弹窗所需（浏览方式与最近数据源）。"""
     return {**_nav(state, active_type),
             "browse_mode": state.get("browse_mode", "picker"),
+            "root": state.get("root", ""),
             "recent": load_recent()}
 
 
@@ -1514,8 +1505,6 @@ def _render_type(request: Request, state: Dict[str, Any], name: str, search: str
     table = _attach_display_cells(
         aggregate_table(it, search, sort_by, sort_dir, page, clamped))
     meta = interaction_meta(it, h5_path)
-    run_again_url = (f"/run?h5={quote(h5_path)}"
-                     if meta.get("run") else "")
     return TEMPLATES.TemplateResponse(request, "type.html", {
         "title": name, "type": name, "search": search,
         "min_occupancy": clamped,
@@ -1523,8 +1512,6 @@ def _render_type(request: Request, state: Dict[str, Any], name: str, search: str
         "n_pairs": it.n_pairs, "n_frames": it.n_frames,
         "frame": _clamp_frame(frame, it.n_frames),
         "meta": meta,
-        "has_run_log": _has_run_log(state, meta.get("run")),
-        "run_again_url": run_again_url,
         "stats": metric_stats(it), "string_stats": string_stats(it),
         "activity": frame_activity(it), "table": table,
         "rows_limit": rows_limit,
@@ -1778,7 +1765,8 @@ def _pair_page_context(state: Dict[str, Any], name: str, idx: int,
         "flags": payload["flags"], "figure": payload["figure"],
         "view": _pair_view(view),
         "frame": _clamp_frame(frame, payload["n_frames"]),
-        "browse_mode": browse_mode, "recent": load_recent(),
+        "browse_mode": browse_mode, "root": state.get("root", ""),
+        "recent": load_recent(),
         **_nav_source(path, items, name, _batch_summaries(state)),
     }
     context.update(payload["structure_context"])
@@ -1898,10 +1886,9 @@ def _pair_run_meta(h5_path: str) -> Optional[Dict[str, Any]]:
 
 
 def _render_run(request: Request, state: Dict[str, Any], browse_mode: str,
-                root: str, error: str, h5: str = "",
-                job_id: str = "") -> HTMLResponse:
-    """计算发起页：参数表单（可预填）+ 最近任务。"""
-    form, note = _run_prefill(state, root, h5, job_id)
+                root: str, error: str, job_id: str = "") -> HTMLResponse:
+    """计算发起页：参数表单（可由历史 job 预填）+ 最近任务。"""
+    form, note = _run_prefill(state, job_id)
     return TEMPLATES.TemplateResponse(request, "run.html", {
         "title": "new calculation",
         "browse_mode": browse_mode,
@@ -1918,40 +1905,15 @@ def _render_run(request: Request, state: Dict[str, Any], browse_mode: str,
     })
 
 
-def _run_prefill(state: Dict[str, Any], root: str, h5: str,
+def _run_prefill(state: Dict[str, Any],
                  job_id: str) -> Tuple[Dict[str, Any], str]:
-    """按 h5 的 run/ 记录或历史 job 生成表单初值；失败返回空表单 + note。"""
-    if job_id:
-        job = state["jobs"].get(job_id)
-        if job is None:
-            return _run_form_defaults(), f"job not found: {job_id}"
-        return _form_from_params(job.params), f"prefilled from job {job_id}"
-    if h5:
-        try:
-            target = confine(root, h5)
-        except ValueError as error:
-            return _run_form_defaults(), f"cannot prefill: {error}"
-        try:
-            record = load_run_meta(str(target))
-        except (OSError, ValueError, TypeError, KeyError, AttributeError,
-                OverflowError, IndexError) as error:
-            return _run_form_defaults(), f"cannot prefill: {error}"
-        if record is None:
-            return _run_form_defaults(), f"no run metadata: {h5}"
-        return _form_from_record(record), f"prefilled from {target}"
-    return _run_form_defaults(), ""
-
-
-def _form_from_record(record: RunRecord) -> Dict[str, Any]:
-    """h5 run/ 记录 → 表单初值。"""
-    meta = record.meta
-    return {"topology": meta.topology, "trajectory": meta.trajectory,
-            "output": meta.output, "ff": meta.ff,
-            "strategy": meta.strategy,
-            "interactions": list(meta.interactions),
-            "select": "\n".join(meta.select),
-            "pairing": meta.pairing,
-            "mark_redundant": bool(meta.mark_redundant)}
+    """按历史 job 生成表单初值；未知 job 返回空表单 + note。"""
+    if not job_id:
+        return _run_form_defaults(), ""
+    job = state["jobs"].get(job_id)
+    if job is None:
+        return _run_form_defaults(), f"job not found: {job_id}"
+    return _form_from_params(job.params), f"prefilled from job {job_id}"
 
 
 def _form_from_params(params: Any) -> Dict[str, Any]:
@@ -2066,19 +2028,6 @@ def _cancel_response(manager: JobManager, job_id: str) -> Response:
     if not manager.cancel(job_id):
         raise HTTPException(status_code=400, detail=CANNOT_CANCEL)
     return JSONResponse({"status": STATUS_CANCELLED})
-
-
-def _has_run_log(state: Dict[str, Any],
-                 run_info: Optional[Dict[str, Any]]) -> bool:
-    """run 记录输出目录下是否存在可下载的 dii-run.log（越界视为无）。"""
-    output = (run_info or {}).get("output") or ""
-    if not output:
-        return False
-    try:
-        target = confine(state["jobs"].root, output)
-    except ValueError:
-        return False
-    return (target / RUN_LOG_FILENAME).is_file()
 
 
 def _run_log_response(job: Job) -> Response:

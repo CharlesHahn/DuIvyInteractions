@@ -136,7 +136,7 @@ class TestRunTemplate:
     def test_page_renders_server_browse_mode(self, env):
         html = _render(env, "run.html", _run_context(browse_mode="server"))
         assert html.count('data-browse="server"') == 3
-        assert 'id="filepickModal"' in html
+        assert 'id="filepickModal" data-root="/tmp/root"' in html
         assert "/static/filepick.js" in html
         assert 'id="filepickUseFolder"' in html
 
@@ -339,3 +339,43 @@ class TestStaticFrontend:
         assert 'href="/run"' in html
         assert "+ run" in html
         assert "New calculation" not in html
+
+
+# ============================================================
+# --root 透传到页面上下文（目录弹窗需要）
+# ============================================================
+
+class TestPageRootContext:
+
+    def test_page_nav_includes_root(self):
+        from DuIvyInteractions.web import app as web_app
+
+        context = web_app._page_nav({"root": "/tmp/root-x", "sources": [],
+                                     "batch_items": {}, "items": []})
+        assert context["root"] == "/tmp/root-x"
+
+    def test_run_and_pair_contexts_carry_app_root(self, monkeypatch):
+        from fastapi.responses import HTMLResponse
+        from fastapi.testclient import TestClient
+        from DuIvyInteractions.web import app as web_app
+
+        root = str(REPO_ROOT / "Tests")
+        captured = []
+
+        class CapturingTemplates:
+            def TemplateResponse(self, request, name, context, **kwargs):
+                captured.append((name, context))
+                return HTMLResponse("ok")
+
+        monkeypatch.setattr(web_app, "TEMPLATES", CapturingTemplates())
+        monkeypatch.setattr(web_app, "load_recent", lambda: [])
+        monkeypatch.setattr(web_app, "add_recent", lambda path: None)
+        client = TestClient(web_app.create_app(root=root))
+        client.post("/select", data={"path": str(REPO_ROOT / "Tests" /
+                                                 "interaction_h5data")},
+                    follow_redirects=False)
+        assert client.get("/run").status_code == 200
+        assert client.get("/pair/hydrogen_bond/0").status_code == 200
+        assert [name for name, _ in captured] == ["run.html", "pair.html"]
+        for name, context in captured:
+            assert context["root"] == root, name

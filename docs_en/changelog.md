@@ -5,8 +5,7 @@
 ### Run Logs
 
 - `dii run` now appends to `dii-run.log` in the output directory on every run: log header (time / command line / cwd / version) + stdout/stderr; failures are recorded too; an unwritable log only warns and never interrupts detection
-- the Web job page's full log prefers that file and falls back to the in-process log when it is absent; the type page's run provenance shows `download run log` when the file exists
-- new `GET /download/run-log?path=<output>` (confined by `--root`) for downloading the log
+- the Web job page's full log prefers that file and falls back to the in-process log when it is absent
 
 ### Web Exports and Matrix Row Limit
 
@@ -17,9 +16,10 @@
 ### Web Interaction and Workflow
 
 - overview datasets support reload (re-parse the h5 files and discard that dataset's old 3D structure)
-- parameter reuse from the type page's run provenance and from the job page (`/run?h5=` / `?job=`; failed and cancelled jobs can be reused too)
+- parameter reuse from the job page (`/run?job=`; failed and cancelled jobs can be reused too)
 - hot-spot type chips drill down to a type page filtered by residue; ambiguous same-type multiple-h5 cases fall back to plain text
 - Web-downloaded CSVs prefix `'` to formula-dangerous prefixes (`= + - @`, tab, CR)
+- folder browser: `use this folder` follows the path input and starts from `--root`; the current path remains selectable even when directory listing fails (no longer permanently greyed out)
 
 ### Web Review Fixes
 
@@ -31,7 +31,6 @@
 
 - curve PNG export now uses Plotly's official `downloadImage`, and the CSP allows `blob:` images (fixes `[object Event]`)
 - 3D playback/speed/screenshots are back on Mol*'s native controls/panels; the custom buttons and implementation are removed
-- server-side folder browser: `use this folder` still works with the current path when listing fails, no longer permanently greyed out
 - PNG error messages dismiss automatically after 4 s instead of staying pinned
 
 ## v0.2.0 (2026-11-29)

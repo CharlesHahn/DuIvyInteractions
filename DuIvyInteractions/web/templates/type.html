@@ -66,10 +66,6 @@
       <summary>equivalent command</summary>
       <pre class="mono run-command">{{ run_info.command or "—" }}</pre>
     </details>
-    {% if has_run_log %}
-    <p class="run-log-link"><a class="btn btn-sm" href="/download/run-log?path={{ run_info.output | urlencode }}">download run log</a></p>
-    {% endif %}
-    {% if run_again_url %}<p class="run-again"><a class="btn btn-sm" href="{{ run_again_url }}">run again</a></p>{% endif %}
     {% else %}
     <p class="muted run-meta-missing">run metadata not recorded (legacy h5)</p>
     {% endif %}

@@ -1882,3 +1882,9 @@ body.routing::before { content: ""; position: fixed; top: 0; left: 0; width: 35%
 
 /* 链接化的热点类型 chip：沿用 a:hover 会多出下划线 */
 .chip:hover { text-decoration: none; }
+
+/* summary 里的 pistacking_type chips：不要继承 .chips.left 的 margin-top，与标签垂直居中 */
+.meta-grid .v.chips {
+  margin-top: 0;
+  align-items: center;
+}

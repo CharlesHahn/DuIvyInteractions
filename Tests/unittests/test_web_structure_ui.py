@@ -193,7 +193,7 @@ class TestServerFilePicker:
     def test_server_template_has_modal_dom(self):
         html = _render_template("server")
         assert 'data-browse="server"' in html
-        assert 'id="filepickModal"' in html
+        assert 'id="filepickModal" data-root=""' in html
         for element_id in ("filepickList", "filepickError", "filepickNote",
                            "filepickPath", "filepickCurrent", "filepickUp",
                            "filepickGo", "filepickUse", "filepickCancel"):
@@ -206,13 +206,22 @@ class TestServerFilePicker:
         assert 'id="filepickModal"' in html
         assert "/static/filepick.js" in html
 
-    def test_folder_use_button_not_gated_on_listing(self):
-        """listing 失败仍可用当前路径：folder 按钮只看 loading，不看 listed。"""
+    def test_folder_use_button_follows_path_input(self):
+        """folder 按钮以路径输入框为准：listing 失败时仍可用 root/当前路径。"""
         text = FILEPICK_JS.read_text(encoding="utf-8")
+        assert 'modal.getAttribute("data-root") || ""' in text
         update = _function_body(text, "updateControls")
-        assert "useFolderBtn.disabled = state.loading;" in update
-        assert "state.loading || !state.listed" not in update
-        assert "pick(state.path)" in _function_body(text, "ensureFolderButton")
+        assert ("useFolderBtn.disabled = state.loading || "
+                "!pathInput.value.trim();") in update
+        assert "state.listed" not in update
+        open_body = _function_body(text, "open")
+        assert 'var initialPath = rootPath || ".";' in open_body
+        assert "state.path = initialPath;" in open_body
+        assert "pathInput.value = initialPath;" in open_body
+        assert "!pathInput.value.trim() && rootPath" not in open_body
+        assert "loadDir(state.path);" in open_body
+        assert text.count("pick(pathInput.value.trim());") >= 2
+        assert "pick(state.path)" not in text
         assert "NO_FOLDER_TEXT" in _function_body(text, "pick")
 
 
@@ -661,6 +670,20 @@ class TestGroupLegendAndCss:
         assert ".filepick-row" in text
         assert ".structure-toolbar" not in text
         assert ".structure-toggle" not in text
+
+    def test_summary_chips_reset_left_margin_and_center(self):
+        """pistacking_type 的 chips 不能继承 .chips.left 的 margin-top。"""
+        text = APP_CSS.read_text(encoding="utf-8")
+        rules = re.findall(r"\.meta-grid \.v\.chips\s*\{([^}]*)\}", text)
+        assert rules, "missing .meta-grid .v.chips rule"
+        final_rule = rules[-1]
+        assert "margin-top: 0" in final_rule
+        assert "align-items: center" in final_rule
+        # 全局 .chips.left 规则保持不变（热点/其它页面仍用）
+        left = re.findall(r"\.chips\.left\s*\{([^}]*)\}", text)
+        assert left
+        assert "justify-content: flex-start" in left[-1]
+        assert "margin-top: 8px" in left[-1]
 
 
 # ============================================================

@@ -144,8 +144,6 @@ If the h5 was produced by `dii run` in 0.2.0, a `run provenance` block also show
 - topology/trajectory/output paths and the working directory;
 - the input file sizes and modification times recorded in `run/inputs`;
 - an expandable equivalent command line.
-- if the run's output directory contains `dii-run.log`, the panel bottom shows a `download run log` button (only when the output directory is inside `--root` and the file exists; older runs do not show it).
-- a `run again` button (when a `run/` record exists): opens `/run?h5=<h5>` with topology/trajectory/output, force field, strategy, interaction types, `--select`, `--pairing`, and `--mark-redundant` prefilled from that run; an older h5 without a `run/` record shows no button, and a corrupt `run/` field falls back to an empty form with a notice.
 
 An older h5 without a `run/` group shows `run metadata not recorded (legacy h5)`; nothing else is affected. Field definitions are in {doc}`/reference/data_format`.
 
@@ -250,8 +248,6 @@ After submission the job runs in the background and the job page:
 - provides `reuse parameters` once the job ends (`/run?job=<id>`), equivalent to prefilling the `/run` form with that job's parameters; it is visible after completion, failure, or cancellation, and hidden while the job is running.
 
 Only one job may run at a time; the five most recent jobs are kept in process memory and are lost on restart. The form provides no file uploads; every path is confined by `--root` (or the default scope described above when it is unset).
-
-The log can also be downloaded directly with `GET /download/run-log?path=<output>`; the path is confined by `--root` (400 when out of bounds, 404 when missing).
 
 ## Security Boundaries
 

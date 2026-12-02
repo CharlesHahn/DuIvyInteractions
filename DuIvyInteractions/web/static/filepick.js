@@ -21,6 +21,8 @@
   var ENTER_CODE = 13, ESCAPE_CODE = 27;
   var modal = document.getElementById("filepickModal");
   if (!modal) return;
+  /* 服务端注入的浏览起点：列表失败时仍可用它作为当前路径 */
+  var rootPath = modal.getAttribute("data-root") || "";
   var listEl = byId("filepickList"), errorEl = byId("filepickError");
   var noteEl = byId("filepickNote"), pathInput = byId("filepickPath");
   var currentEl = byId("filepickCurrent"), upBtn = byId("filepickUp");
@@ -85,7 +87,9 @@
     useFolderBtn = el("button", "btn btn-sm", USE_FOLDER_TEXT);
     useFolderBtn.type = "button";
     useFolderBtn.id = "filepickUseFolder";
-    useFolderBtn.addEventListener("click", function () { pick(state.path); });
+    useFolderBtn.addEventListener("click", function () {
+      pick(pathInput.value.trim());
+    });
     foot.insertBefore(useFolderBtn, useBtn);
     return useFolderBtn;
   }
@@ -103,7 +107,7 @@
     useBtn.classList.toggle("hidden", dir);
     if (useFolderBtn) {
       useFolderBtn.classList.toggle("hidden", !dir);
-      useFolderBtn.disabled = state.loading;
+      useFolderBtn.disabled = state.loading || !pathInput.value.trim();
     }
   }
   function pick(path) {
@@ -185,14 +189,16 @@
     onPick = opts.onPick ? opts.onPick : null;
     if (changed) {
       state.listed = false;
-      state.path = "";
+      var initialPath = rootPath || ".";
+      state.path = initialPath;
+      pathInput.value = initialPath;
       clear(listEl);
     }
     applyMode();
     modal.classList.remove("hidden");
     closeBtn.focus();
     updateControls();
-    if (!state.listed && !state.loading) loadDir("");
+    if (!state.listed && !state.loading) loadDir(state.path);
   }
   function loadPath() { loadDir(pathInput.value); }
   closeBtn.addEventListener("click", closeModal);
@@ -203,7 +209,9 @@
   goBtn.addEventListener("click", loadPath);
   useBtn.addEventListener("click", function () { pick(pathInput.value.trim()); });
   if (useFolderBtn) {
-    useFolderBtn.addEventListener("click", function () { pick(state.path); });
+    useFolderBtn.addEventListener("click", function () {
+      pick(pathInput.value.trim());
+    });
   }
   pathInput.addEventListener("input", updateControls);
   pathInput.addEventListener("keydown", function (event) {

@@ -144,8 +144,6 @@ metadata 面板显示 h5 路径、类型、pairs/frames、时间范围、指标�
 - topology/trajectory/output 路径与工作目录；
 - `run/inputs` 记录的输入文件大小与修改时间；
 - 可展开的等价命令行。
-- 若该 run 的输出目录下存在 `dii-run.log`，面板底部显示 `download run log` 按钮（仅当输出目录在 `--root` 内且文件存在；旧 run 不显示）。
-- `run again` 按钮（有 `run/` 记录时）：跳转 `/run?h5=<h5>` 并预填该次运行的 topology/trajectory/output、力场、策略、相互作用类型、`--select`、`--pairing` 与 `--mark-redundant`；旧 h5 无 `run/` 记录时不显示，`run/` 字段损坏时退化为空表单并给出提示。
 
 旧 h5 没有 `run/` 组时显示 `run metadata not recorded (legacy h5)`，其余功能不受影响。字段定义见{doc}`/reference/data_format`。
 
@@ -250,8 +248,6 @@ metadata 面板显示 h5 路径、类型、pairs/frames、时间范围、指标�
 - 任务结束后提供 `reuse parameters`（`/run?job=<id>`），等价于用该任务的参数预填 `/run` 表单；完成、失败、取消后均可见，运行中隐藏。
 
 同一时刻只允许一个运行中任务；最近任务保留 5 个，保存在进程内，重启后清空。表单不提供文件上传，所有路径都受 `--root` 约束（未设置时按上文默认范围）。
-
-日志也可直接用 `GET /download/run-log?path=<output>` 下载；路径受 `--root` 约束（越界 400、缺失 404）。
 
 ## 安全边界
 

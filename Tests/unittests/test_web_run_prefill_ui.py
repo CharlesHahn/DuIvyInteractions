@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""run 预填与 run again UI：prefill_note、预填表单、job/type 的 run_again_url。
+"""run 预填与 job reuse UI：prefill_note、预填表单、job 页 run_again_url。
 
-模板级渲染（TEMPLATES.env + 契约上下文），不依赖服务端 ?h5=/job 端点是否已落地。
+模板级渲染（TEMPLATES.env + 契约上下文）。
 """
 
 from types import SimpleNamespace

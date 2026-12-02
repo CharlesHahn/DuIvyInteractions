@@ -26,7 +26,7 @@
 {% endif %}
 
 {% if (browse_mode | default('picker')) == "server" %}
-<div class="filepick-modal hidden" id="filepickModal">
+<div class="filepick-modal hidden" id="filepickModal" data-root="{{ root | default('') }}">
   <div class="filepick-panel" role="dialog" aria-modal="true" aria-labelledby="filepickTitle">
     <div class="filepick-head">
       <h2 class="filepick-title" id="filepickTitle">select structure file</h2>
