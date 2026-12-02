@@ -794,3 +794,20 @@ class TestRealDataRegression:
                                  params={"view": "3d"}).text)
         assert cfg["has_structure"] is True
         assert cfg["auto_attempt"] is False
+
+
+def test_auto_same_structure_key_refreshes_without_reload():
+    body = _function_body(_structure_js(), "requestAutoStructure")
+    assert "payload.structure_key === currentStructure.key" in body
+    assert "isMounted()" in body
+    assert "return refreshPairData();" in body
+    # 自动切换前被隐藏的 dock 在不重载路径上要恢复可见
+    assert 'getElementById("viewerDock")' in body
+    # 不同 key / 未挂载仍走整页 reload
+    assert "window.location.reload();" in body
+
+
+def test_refresh_pair_data_uses_pair_api():
+    body = _function_body(_structure_js(), "refreshPairData")
+    assert '"/api/pair/"' in body
+    assert "updatePair(payload)" in body

@@ -136,9 +136,10 @@
     host.appendChild(script);
   }
 
+  /* meta 在 <head>：pjax 只换 main，所以升级过一次后文档始终带着它 */
   function hasStructureCsp(root) {
     return !!(root && root.querySelector &&
-      root.querySelector("[data-dii-structure-csp]"));
+      root.querySelector('meta[name="dii-structure-csp"]'));
   }
 
   function needsStructureCsp(doc) {
@@ -213,6 +214,39 @@
     return true;
   }
 
+  /* 类型页筛选/排序是原生 GET 表单：走 pjax，避免整页销毁 viewer 与 head meta。
+     POST 表单、跨源、target 非空、main 外、结构表单一律放行给浏览器。 */
+  function onDocumentSubmit(event) {
+    var form = event.target;
+    if (!form || form.tagName !== "FORM") return;
+    var method = (form.getAttribute("method") || "get").toLowerCase();
+    if (method !== "get") return;
+    if (form.id === "structureForm" || form.getAttribute("target")) return;
+    var main = document.querySelector(MAIN_SELECTOR);
+    if (!main || !main.contains(form)) return;
+    var action = form.getAttribute("action") || window.location.pathname;
+    var url;
+    try {
+      url = new URL(action, window.location.href);
+    } catch (error) {
+      return;
+    }
+    if (url.origin !== window.location.origin) return;
+    for (var i = 0; i < EXCLUDED_PREFIXES.length; i++) {
+      if (url.pathname.indexOf(EXCLUDED_PREFIXES[i]) === 0) return;
+    }
+    var target;
+    try {
+      var params = new URLSearchParams(new FormData(form));
+      target = url.pathname;
+      if (params.toString()) target += "?" + params.toString();
+    } catch (error) {
+      return;  /* 构造失败：不 preventDefault，回退原生提交 */
+    }
+    event.preventDefault();
+    navigate(target);
+  }
+
   function onDocumentClick(event) {
     var link = event.target && event.target.closest
       ? event.target.closest("a[href]") : null;
@@ -245,6 +279,7 @@
     onBeforeSwap: onBeforeSwap
   };
 
+  document.addEventListener("submit", onDocumentSubmit);
   document.addEventListener("click", onDocumentClick);
   window.addEventListener("popstate", onPopState);
   window.addEventListener("pageshow", function (event) {

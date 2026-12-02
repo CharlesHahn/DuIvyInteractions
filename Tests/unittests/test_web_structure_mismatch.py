@@ -191,7 +191,9 @@ def test_auto_switch_in_place_control_flow():
     assert "cfg.auto_attempt = false" in body
     assert "window.location.reload()" in body
     assert "reloadStructure" not in body
-    assert "refreshPairData(" not in body
+    # RELOAD-FIX2：同结构 key 且已挂载时原地刷新 pair 数据；不同 key 仍 reload
+    assert "return refreshPairData();" in body
+    assert "payload.structure_key === currentStructure.key" in body
     assert "updatePair(" not in body
 
 

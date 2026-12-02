@@ -6,6 +6,7 @@
 <title>DII · {{ title }}</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/app.css">
+{% block head %}{% endblock %}
 </head>
 <body data-browse-mode="{{ browse_mode | default('picker') }}">
 <header class="topbar">

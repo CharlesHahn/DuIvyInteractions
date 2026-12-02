@@ -4,7 +4,11 @@
 无浏览器环境：不验证 WebGL canvas 搬移与脚本实际重放，只做可静态核对的契约断言。
 """
 
+import json
 import re
+import shutil
+import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -373,9 +377,16 @@ class TestStructureFormDelegation:
 
 
 class TestStructureCspUpgrade:
-    def test_pair_page_marks_structure_csp(self):
+    def test_pair_page_marks_structure_csp_in_head(self):
         pair = (TEMPLATES / "pair.html").read_text(encoding="utf-8")
-        assert 'data-dii-structure-csp="1"' in pair
+        assert ('{% block head %}<meta name="dii-structure-csp" '
+                'content="1">{% endblock %}') in pair
+        # marker 不能放在 main：pjax 换 main 会把它清掉，导致每次进 pair 都整页重载
+        assert "data-dii-structure-csp" not in pair
+        base = BASE_HTML.read_text(encoding="utf-8")
+        assert "{% block head %}{% endblock %}" in base
+        assert base.index("{% block head %}{% endblock %}") < base.index(
+            "</head>")
 
     def test_router_upgrades_on_first_pair_entry(self):
         text = _router_js()
@@ -385,6 +396,16 @@ class TestStructureCspUpgrade:
         assert "return false;" in body
         helper = _function_body(text, "needsStructureCsp")
         assert "hasStructureCsp(doc) && !hasStructureCsp(document)" in helper
+        csp = _function_body(text, "hasStructureCsp")
+        assert 'meta[name="dii-structure-csp"]' in csp
+
+    def test_head_meta_survives_pjax(self):
+        """swapMain 只替换 main.content；head 里的 meta 不会被 pjax 清掉。"""
+        body = _function_body(_router_js(), "swapMain")
+        assert "MAIN_SELECTOR" in body
+        assert "replaceChildren" in body
+        assert "head" not in body
+        assert "meta" not in body
 
 
 class TestDataOnceAfterLoad:
@@ -442,3 +463,95 @@ class TestPjaxTeardown:
         text = BASE_HTML.read_text(encoding="utf-8")
         assert "closest('.banner-close')" in text
         assert "querySelectorAll('.banner-close')" not in text
+
+
+# ============================================================
+# RELOAD-FIX2：GET 表单走 pjax（避免整页销毁 viewer）
+# ============================================================
+
+
+class TestGetFormDelegation:
+    def test_router_delegates_get_forms(self):
+        text = _router_js()
+        assert 'document.addEventListener("submit", onDocumentSubmit);' in text
+        body = _function_body(text, "onDocumentSubmit")
+        assert 'getAttribute("method")' in body
+        assert 'method !== "get"' in body
+        assert 'form.id === "structureForm"' in body
+        assert "main.contains(form)" in body
+        assert "new FormData(form)" in body
+        assert "new URLSearchParams(" in body
+        assert "event.preventDefault()" in body
+        assert "navigate(target)" in body
+
+    def test_get_form_skips_post_external_and_target(self):
+        body = _function_body(_router_js(), "onDocumentSubmit")
+        assert 'form.getAttribute("target")' in body
+        assert "url.origin !== window.location.origin" in body
+        assert "EXCLUDED_PREFIXES" in body
+        # 构造失败时不得 preventDefault 后无动作
+        assert "catch (error)" in body
+        assert body.index("event.preventDefault()") < body.index("navigate(target)")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_get_form_delegation_decision_table(tmp_path):
+    """node 判定表：GET/POST/外链/target/structureForm/main 外 六态。"""
+    script = tmp_path / "form_delegation.js"
+    script.write_text(textwrap.dedent("""
+        const fs = require("fs");
+        const src = fs.readFileSync(process.argv[2], "utf8");
+        const match = /function onDocumentSubmit\\(event\\) \\{[\\s\\S]*?\\n  \\}/.exec(src);
+        if (!match) { console.error("missing onDocumentSubmit"); process.exit(2); }
+        const mainEl = {contains: (f) => !!f.__inMain};
+        const document = {querySelector: () => mainEl};
+        class FormDataStub {
+          constructor(form) { this.pairs = form.__pairs || []; }
+          [Symbol.iterator]() { return this.pairs[Symbol.iterator](); }
+        }
+        const hits = [];
+        const navigate = (url) => hits.push(url);
+        const fn = new Function(
+          "MAIN_SELECTOR", "EXCLUDED_PREFIXES", "navigate", "document",
+          "window", "URL", "FormData", "URLSearchParams",
+          match[0] + "; return onDocumentSubmit;")(
+          "main.content", ["/api/", "/download/", "/static/"], navigate,
+          document, {location: {pathname: "/type/x", origin: "http://h",
+                               href: "http://h/type/x"}},
+          URL, FormDataStub, URLSearchParams);
+        function makeForm(attrs, pairs, inMain) {
+          return {tagName: "FORM", id: attrs.id || "", __inMain: !!inMain,
+            __pairs: pairs || [],
+            getAttribute: (key) => attrs[key] === undefined ? null : attrs[key]};
+        }
+        function submit(form) {
+          let prevented = false;
+          fn({target: form, preventDefault: () => { prevented = true; }});
+          return prevented;
+        }
+        const out = {};
+        out.get = [submit(makeForm({method: "get", action: "/type/x"},
+          [["search", "a"], ["min_occupancy", "0"], ["sort_by", "label"]], true)),
+          hits.pop()];
+        out.post = [submit(makeForm({method: "post", action: "/type/x"}, [], true)),
+          hits.length];
+        out.external = [submit(makeForm({method: "get",
+          action: "https://evil.example/x"}, [], true)), hits.length];
+        out.target = [submit(makeForm({method: "get", action: "/type/x",
+          target: "_blank"}, [], true)), hits.length];
+        out.structure = [submit(makeForm({id: "structureForm",
+          action: "/select"}, [], true)), hits.length];
+        out.outside = [submit(makeForm({method: "get", action: "/type/x"},
+          [], false)), hits.length];
+        console.log(JSON.stringify(out));
+    """), encoding="utf-8")
+    result = subprocess.run(
+        [shutil.which("node"), str(script), str(ROUTER_JS)],
+        capture_output=True, text=True, check=True)
+    data = json.loads(result.stdout)
+    assert data["get"] == [True, "/type/x?search=a&min_occupancy=0&sort_by=label"]
+    assert data["post"] == [False, 0]
+    assert data["external"] == [False, 0]
+    assert data["target"] == [False, 0]
+    assert data["structure"] == [False, 0]
+    assert data["outside"] == [False, 0]

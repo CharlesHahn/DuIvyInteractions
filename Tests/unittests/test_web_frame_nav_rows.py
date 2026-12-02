@@ -410,3 +410,11 @@ def test_type_export_link_marks_download(client):
     assert link, "export link missing"
     assert "download" in link.group(0)
     assert "title=" in link.group(0)
+
+
+def test_type_toolbar_form_is_get(client):
+    html = _page(client)
+    form = re.search(r'<form class="toolbar"[^>]*>', html)
+    assert form, "type toolbar form missing"
+    assert 'method="get"' in form.group(0)
+    assert 'action="/type/' in form.group(0)

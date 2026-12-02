@@ -695,6 +695,15 @@ class TestGroupLegendAndCss:
 # ============================================================
 
 
+class TestStructureCspHead:
+    def test_pair_page_head_marks_structure_csp(self, client):
+        html = _page(client)
+        assert '<meta name="dii-structure-csp" content="1">' in html
+        assert 'data-dii-structure-csp' not in html
+        head_end = html.index("</head>")
+        assert html.index('name="dii-structure-csp"') < head_end
+
+
 class TestNativeViewerControls:
     def test_dock_head_has_no_custom_screenshot_controls(self, client):
         html = _page(client)

@@ -146,6 +146,8 @@
   var pollTimer = null;
   var dragging = false;         /* existence 条按住拖动中 */
 
+  function isMounted() { return !!viewer; }
+
   function setStatus(text, isError) {
     if (!statusEl) return;
     statusEl.textContent = text || "";
@@ -1841,6 +1843,14 @@
           cfg.structure_version = payload.structure_version;
           cfg.n_frames = payload.n_frames || cfg.n_frames;
           cfg.auto_attempt = false;
+          /* 同一结构已挂载：Mol* 已加载该文件，只刷新 pair 数据，不重建 viewer */
+          if (payload.structure_key === currentStructure.key && isMounted()) {
+            console.warn("[dii] auto structure same key; refreshing pair data");
+            /* 自动切换前 dock 被隐藏；不整页重载时在这里恢复可见 */
+            var dockEl = document.getElementById("viewerDock");
+            if (dockEl) dockEl.hidden = false;
+            return refreshPairData();
+          }
         }
         window.location.reload();
         return null;
