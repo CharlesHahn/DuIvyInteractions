@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block head %}<meta name="dii-structure-csp" content="1">{% endblock %}
 {# 服务端模式复用 filepick 弹窗；picker 模式走 /api/pick（见 water_chain.js） #}
 {% set wc_browse = browse | default(browse_mode | default("picker")) %}
 {% block main %}
@@ -32,12 +33,14 @@
       <label for="wcFrom">from selection</label>
       <div class="run-input-row">
         <input type="text" id="wcFrom" value="{{ from_selection | default('') }}" placeholder='e.g. "resid 10:20 and protein"' autocomplete="off">
+        <button class="btn btn-sm" type="button" id="wcPickFromBtn">pick 3D</button>
       </div>
     </div>
     <div class="run-field">
       <label for="wcTo">to selection</label>
       <div class="run-input-row">
         <input type="text" id="wcTo" value="{{ to_selection | default('') }}" placeholder='e.g. "resid 60:70 and protein"' autocomplete="off">
+        <button class="btn btn-sm" type="button" id="wcPickToBtn">pick 3D</button>
       </div>
     </div>
     <div class="run-field">
@@ -66,10 +69,14 @@
     </div>
   </div>
   <p class="hint">from/to take MDAnalysis selection strings (same syntax as <code>dii --select</code>).</p>
-  <p class="hint">at most {{ max_frames | default(200) }} frames are analyzed per run (max_frames={{ max_frames | default(200) }}).</p>
+  <p class="hint">runs in background; progress below.</p>
   <div class="run-actions">
     <button class="btn btn-sm" type="button" id="wcSubmit">run water chain</button>
     <span id="wcStatus" class="run-status" role="status"></span>
+  </div>
+  <div class="wc-progress">
+    <progress id="wcProgress" max="100" value="0"></progress>
+    <span id="wcProgressText" class="wc-progress-text">0 / ? frames</span>
   </div>
 </div>
 
@@ -89,13 +96,31 @@
   </div>
 </div>
 
+<div id="wcPickModal" class="wc-pick-modal hidden">
+  <div class="wc-pick-panel" role="dialog" aria-modal="true">
+    <div class="wc-pick-head">
+      <span id="wcPickTitle">pick from residue</span>
+      <button type="button" id="wcPickClose">×</button>
+    </div>
+    <div id="wcViewer" class="wc-pick-viewer"></div>
+    <div class="wc-pick-foot">
+      <span id="wcPickStatus" class="run-status"></span>
+      <button type="button" class="btn btn-sm btn-primary" id="wcPickUse" disabled>use this residue</button>
+      <button type="button" class="btn btn-sm" id="wcPickCancel">cancel</button>
+    </div>
+  </div>
+</div>
+
 {% if wc_browse == "server" %}
 {% include "_filepick_modal.html" %}
 {% endif %}
 {% endblock %}
 
 {% block scripts %}
+<link rel="stylesheet" href="/static/vendor/molstar.css">
+<script src="/static/vendor/molstar.js" data-once></script>
 <script src="/static/plotly-basic.min.js" data-once></script>
 {% if wc_browse == "server" %}<script src="/static/filepick.js"></script>{% endif %}
+<script src="/static/water_chain_pick.js"></script>
 <script src="/static/water_chain.js"></script>
 {% endblock %}

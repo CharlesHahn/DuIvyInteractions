@@ -26,6 +26,7 @@ GZIP_LEVEL = 6  # CIF 预压缩级别（一次性成本，平衡体积与 CPU）
 CIF_ATOM = "ATOM"
 CIF_POLYMER = "polymer"
 CIF_NON_POLYMER = "non-polymer"
+POLYMER_PREVIEW_ATOMS = frozenset({"N", "CA", "C", "O"})
 CIF_WATER = "water"
 CIF_SAFE_TOKEN = re.compile(r"[A-Za-z0-9_.+-]+")
 CIF_ATOM_SITE_COLUMNS = (
@@ -102,6 +103,71 @@ def topology_cif(universe: "mda.Universe") -> str:
     header = [CIF_BLOCK, CIF_END, CIF_LOOP]
     header += list(CIF_ATOM_SITE_COLUMNS)
     return "\n".join(header + rows + [CIF_END]) + "\n"
+
+
+def preview_cif(universe: "mda.Universe") -> str:
+    """轻量拓扑 mmCIF：聚合物每残基一个代表原子 + 配体重原子。
+
+    聚合物保留主链 N/CA/C/O，四者全无时退回第一个重原子；水与离子排除；
+    CIF 列、resindex+1 label、auth resid 与全量 topology_cif 保持一致。
+    """
+    universe.trajectory[0]
+    chains = cached_chains(universe)
+    classes = cached_classes(universe)
+    entities = _entity_ids(chains, classes)
+    selected = _preview_atom_indices(universe, classes)
+    positions = _wrapped_positions(universe, selected)
+    rows = []
+    for serial, (global_index, xyz) in enumerate(
+            zip(selected, positions), start=1):
+        residue_index = int(universe.atoms[global_index].resindex)
+        chain = chains[residue_index]
+        entity = entities[(chain, classes[residue_index])]
+        rows.append(_cif_atom_row(universe, serial, global_index, chain,
+                                  entity, xyz))
+    header = [CIF_BLOCK, CIF_END, CIF_LOOP]
+    header += list(CIF_ATOM_SITE_COLUMNS)
+    return "\n".join(header + rows + [CIF_END]) + "\n"
+
+
+def _preview_atom_indices(universe: "mda.Universe",
+                          classes: Dict[int, str]) -> List[int]:
+    selected: List[int] = []
+    for residue in universe.atoms.residues:
+        residue_index = int(residue.resindex)
+        category = classes.get(residue_index, CIF_NON_POLYMER)
+        if category == CIF_WATER or _is_ion_residue(residue):
+            continue
+        atoms = list(residue.atoms)
+        if category == CIF_POLYMER:
+            selected.extend(int(atom.index)
+                            for atom in _polymer_preview_atoms(atoms))
+        else:
+            selected.extend(int(atom.index) for atom in atoms
+                            if _is_heavy_atom(atom))
+    return selected
+
+
+def _polymer_preview_atoms(atoms: Sequence[Any]) -> List[Any]:
+    heavy = [atom for atom in atoms if _is_heavy_atom(atom)]
+    backbone = [atom for atom in heavy if str(atom.name).strip().upper()
+                in POLYMER_PREVIEW_ATOMS]
+    return backbone or heavy[:1]
+
+
+def _is_heavy_atom(atom: Any) -> bool:
+    element = str(getattr(atom, "element", "") or "").strip().upper()
+    if element:
+        return element != "H"
+    return not str(atom.name).strip().upper().startswith("H")
+
+
+def _is_ion_residue(residue: Any) -> bool:
+    atoms = list(residue.atoms)
+    if len(atoms) != 1:
+        return False
+    element = str(getattr(atoms[0], "element", "") or "").strip().upper()
+    return element in ION_ELEMENTS
 
 
 def _cif_atom_rows(universe: "mda.Universe", atom_chains: List[str],

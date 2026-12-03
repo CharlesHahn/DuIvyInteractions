@@ -1,8 +1,10 @@
-/* 水链页：POST /api/water-chain → summary / 表格 / Plotly 曲线 / CSV 下载。
+/* 水链页：POST /api/water-chain 建后台任务 → 轮询 status → summary/表格/曲线/下载。
    所有监听都绑定在页面元素上（无 document 级监听），pjax 重放不会累积。 */
 (function () {
   "use strict";
   var API_URL = "/api/water-chain";
+  var STATUS_URL = "/api/water-chain/status/";
+  var POLL_INTERVAL_MS = 500;
   var PICK_URL = "/api/pick";
   var PICK_BODY = "mode=file&kind=structure";
   var TABLE_LIMIT = 200;
@@ -21,7 +23,11 @@
   var tableEl = document.getElementById("wcTable");
   var chartEl = document.getElementById("wcChart");
   var downloadEl = document.getElementById("wcDownload");
+  var progressEl = document.getElementById("wcProgress");
+  var progressText = document.getElementById("wcProgressText");
   var busy = false;
+  var pollTimer = null;
+  var activeTask = "";
 
   var SUMMARY_FIELDS = [
     ["n_frames", "frames", 0],
@@ -111,6 +117,90 @@
     return "";
   }
 
+  function stopTimer() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function clearPoll() {
+    stopTimer();
+    activeTask = "";
+  }
+
+  function finishBusy() {
+    busy = false;
+    submitBtn.disabled = false;
+  }
+
+  function finishWithError(error) {
+    clearPoll();
+    finishBusy();
+    setStatus(error && error.message ? error.message
+      : "water-chain failed", true);
+  }
+
+  function resetProgress() {
+    if (!progressEl || !progressText) return;
+    progressEl.value = 0;
+    progressText.textContent = "0 / ? frames";
+  }
+
+  function updateProgress(status) {
+    if (!progressEl || !progressText) return;
+    var total = parseInt(status.total, 10);
+    var done = parseInt(status.done, 10);
+    if (!isFinite(total) || total <= 0) {
+      /* 轨迹尚在加载：进度条 indeterminate */
+      progressEl.removeAttribute("value");
+      progressText.textContent = "loading trajectory…";
+      return;
+    }
+    if (!isFinite(done) || done < 0) done = 0;
+    var percent = Math.min(100,
+      Math.max(0, Math.round(done * 100 / total)));
+    progressEl.value = percent;
+    progressText.textContent = done + " / " + total + " frames (" +
+      percent + "%)";
+  }
+
+  function pollStatus() {
+    if (!activeTask) return;
+    var task = activeTask;
+    fetch(STATUS_URL + encodeURIComponent(task)).then(readJson)
+      .then(function (status) {
+        if (task !== activeTask) return;  /* 旧任务响应丢弃 */
+        if (status.state === "done") {
+          clearPoll();
+          var finished = parseInt(status.total, 10);
+          if (progressEl && progressText && isFinite(finished) &&
+              finished > 0) {
+            progressEl.value = 100;
+            progressText.textContent = finished + " / " + finished +
+              " frames (100%)";
+          }
+          render(status);
+          setStatus("done", false);
+          finishBusy();
+          return;
+        }
+        if (status.state === "failed") {
+          finishWithError(new Error(status.error || "water-chain failed"));
+          return;
+        }
+        updateProgress(status);
+      }).catch(function (error) {
+        finishWithError(error);
+      });
+  }
+
+  function startPoll() {
+    stopTimer();
+    pollTimer = setInterval(pollStatus, POLL_INTERVAL_MS);
+    pollStatus();
+  }
+
   function onSubmit() {
     if (busy) return;
     var data = payload();
@@ -121,24 +211,24 @@
     }
     busy = true;
     submitBtn.disabled = true;
-    setStatus("running water-chain analysis…", false);
+    clearPoll();
+    resetProgress();
+    resultEl.classList.add("hidden");
+    setStatus("starting water-chain task…", false);
     fetch(API_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data)
     }).then(readJson).then(function (result) {
-      if (!result || result.ok === false) {
+      if (!result || result.ok === false || !result.task) {
         throw new Error(result && result.error ? String(result.error)
           : "water-chain failed");
       }
-      render(result);
-      setStatus("done", false);
+      activeTask = String(result.task);
+      setStatus("running in the background…", false);
+      startPoll();
     }).catch(function (error) {
-      setStatus(error && error.message ? error.message
-        : "water-chain failed", true);
-    }).then(function () {
-      busy = false;
-      submitBtn.disabled = false;
+      finishWithError(error);
     });
   }
 
@@ -285,6 +375,20 @@
       }, function () {
         setStatus("browse failed: network error", true);
       });
+    });
+  }
+
+  /* 离开页面（整页 unload 或 pjax swap）时停掉轮询，避免旧实例继续请求 */
+  window.addEventListener("beforeunload", clearPoll);
+  window.__diiWcClearPoll = clearPoll;
+  if (window.DiiRouter &&
+      typeof window.DiiRouter.onBeforeSwap === "function" &&
+      !window.__diiWaterChainRouterBound) {
+    window.__diiWaterChainRouterBound = true;
+    window.DiiRouter.onBeforeSwap(function () {
+      if (typeof window.__diiWcClearPoll === "function") {
+        window.__diiWcClearPoll();
+      }
     });
   }
 

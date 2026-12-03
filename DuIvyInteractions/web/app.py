@@ -2,6 +2,8 @@
 """Web 传输层：FastAPI 路由 + Jinja 模板。"""
 
 import csv
+import gzip
+import hashlib
 import io
 import json
 import math
@@ -55,7 +57,7 @@ from ..visualizers.data import (
     merge_batches, pair_csv_table)
 from ..visualizers.structure import (
     alignment_errors, cached_cif, cached_cif_gzip, interaction_expressions,
-    load_universe, structure_fingerprint,
+    load_universe, preview_cif, structure_fingerprint,
 )
 from .fsbrowse import H5_SUFFIX, confine, list_directory
 from .jobs import (
@@ -129,11 +131,12 @@ PAIR_API_KEYS = ("pair_label", "idx", "n_pairs", "n_frames", "flags",
                  "existence", "pt_types", "groups", "summary", "figure",
                  "topology", "structure_mismatch")
 VIEW_CACHE_LIMIT = 32
-MAX_WATER_CHAIN_FRAMES = 200
 WATER_CHAIN_DOWNLOAD_LIMIT = 8
 WATER_CHAIN_TEMPLATE = "water_chain.html"
 WATER_CHAIN_MEDIA_TYPE = "application/x-hdf5"
 WATER_CHAIN_DOWNLOAD_NAME = "water_chain.h5"
+WATER_CHAIN_PREVIEW_LIMIT = 2
+WATER_CHAIN_PREVIEW_MEDIA_TYPE = "chemical/x-mmcif"
 _VIEW_CACHE_LOCK = threading.Lock()
 _HOTSPOT_CACHE: "OrderedDict[Any, Any]" = OrderedDict()
 _AGGREGATE_CACHE: "OrderedDict[Any, Any]" = OrderedDict()
@@ -214,7 +217,11 @@ def create_app(token: str = "", browse_mode: str = "picker", root: str = "",
                              "batch_lock": threading.RLock(),
                              "structure_version": 0,
                              "water_chain_downloads": OrderedDict(),
+                             "water_chain_tasks": OrderedDict(),
                              "water_chain_lock": threading.RLock(),
+                             "water_chain_tasks_lock": threading.RLock(),
+                             "water_chain_previews": OrderedDict(),
+                             "water_chain_preview_lock": threading.RLock(),
                              "browse_mode": browse_mode,
                              "root": root,
                              "jobs": manager}
@@ -432,7 +439,9 @@ def _register_water_chain_page(app: FastAPI,
 
     @app.get("/water-chain", response_class=HTMLResponse)
     def water_chain_page(request: Request) -> Response:
-        return _render_water_chain_page(request, state)
+        response = _render_water_chain_page(request, state)
+        response.headers["Content-Security-Policy"] = STRUCTURE_CSP
+        return response
 
 
 def _render_water_chain_page(request: Request, state: Dict[str, Any]) -> Response:
@@ -452,7 +461,7 @@ def _water_chain_context(state: Dict[str, Any]) -> Dict[str, Any]:
     return {"title": "water chain", **_page_nav(state),
             "current_topology": topology,
             "current_trajectory": trajectory,
-            "max_frames": MAX_WATER_CHAIN_FRAMES}
+            "max_frames": 0}
 
 
 def _water_chain_current_structure(
@@ -606,7 +615,49 @@ def _register_water_chain_api(app: FastAPI, state: Dict[str, Any],
             return _water_chain_error("invalid JSON body", 400)
         if not isinstance(payload, dict):
             return _water_chain_error("JSON body must be an object", 400)
-        return await run_in_threadpool(_water_chain_api, payload, state, root)
+        return _water_chain_submit(payload, state, root)
+
+    @app.get("/api/water-chain/status/{task_id}", response_model=None)
+    def water_chain_status(task_id: str) -> Response:
+        task = _water_chain_status(state, task_id)
+        if task is None:
+            return _water_chain_error("task not found", 404)
+        body = {
+            "ok": True, "state": task["state"], "done": int(task["done"]),
+            "total": int(task["total"]),
+            "current_frame": int(task["current_frame"]),
+            "download": task["download"], "error": task["error"]}
+        if task["state"] == "done" and task.get("payload"):
+            body.update(task["payload"])
+        return JSONResponse(body)
+
+    @app.post("/api/water-chain/preview", response_model=None)
+    async def post_water_chain_preview(request: Request) -> Response:
+        body = await request.body()
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _water_chain_error("invalid JSON body", 400)
+        if not isinstance(payload, dict):
+            return _water_chain_error("JSON body must be an object", 400)
+        topology = payload.get("topology")
+        trajectory = payload.get("trajectory")
+        if not isinstance(topology, str) or not topology.strip():
+            return _water_chain_error(
+                "topology must be a non-empty string", 400)
+        if not isinstance(trajectory, str) or not trajectory.strip():
+            return _water_chain_error(
+                "trajectory must be a non-empty string", 400)
+        return await run_in_threadpool(
+            _water_chain_preview_create, state, root, topology.strip(),
+            trajectory.strip())
+
+    @app.get("/api/water-chain/preview/{key}/cif", response_model=None)
+    def get_water_chain_preview_cif(request: Request, key: str) -> Response:
+        text = _water_chain_preview_lookup(state, key)
+        if text is None:
+            return _water_chain_error("preview not found", 404)
+        return _water_chain_preview_response(request, text)
 
     @app.get("/download/water-chain/{token}", response_model=None)
     def download_water_chain(token: str) -> Response:
@@ -629,27 +680,81 @@ class _WaterChainInputError(ValueError):
         self.status = status
 
 
-def _water_chain_api(payload: Dict[str, Any], state: Dict[str, Any],
-                     root: str) -> Response:
-    """线程池内执行：校验 → 载入 → 分析 → h5 → token。"""
+def _water_chain_submit(payload: Dict[str, Any], state: Dict[str, Any],
+                        root: str) -> Response:
+    """校验请求并创建后台任务；分析在线程中执行。"""
     try:
         params = _water_chain_params(payload)
         top_path, traj_path = _water_chain_paths(root, params)
-        result, path = _water_chain_run(top_path, traj_path, params)
-        token = _water_chain_remember(state, path)
     except _WaterChainInputError as error:
         return _water_chain_error(str(error), error.status)
-    except WaterChainError as error:
-        return _water_chain_error(str(error), 422)
-    except (ValueError, OSError, RuntimeError) as error:
-        return _water_chain_error(f"water-chain failed: {error}", 400)
     except Exception as error:
         return _water_chain_error(f"water-chain failed: {error}", 400)
-    return JSONResponse({
-        "ok": True, "query": asdict(result.query),
-        "summary": _water_chain_summary(result.summary),
-        "frames": [_water_chain_frame(frame) for frame in result.frames],
-        "download": f"/download/water-chain/{token}"})
+    task_id = _water_chain_create_task(state)
+    thread = threading.Thread(
+        target=_water_chain_worker,
+        args=(task_id, params, top_path, traj_path, state),
+        name=f"water-chain-{task_id}", daemon=True)
+    try:
+        thread.start()
+    except Exception as error:
+        _water_chain_update_task(state, task_id, state="failed",
+                                 error=str(error))
+        return _water_chain_error(f"water-chain failed: {error}", 400)
+    return JSONResponse({"ok": True, "task": task_id, "state": "running"})
+
+
+def _water_chain_worker(task_id: str, params: Dict[str, Any],
+                        top_path: Path, traj_path: Path,
+                        state: Dict[str, Any]) -> None:
+    """后台线程：载入、逐帧分析、写 h5、更新任务状态。"""
+    try:
+        universe = _open_water_chain_universe(str(top_path), str(traj_path))
+        total = _water_chain_total(universe, params)
+        _water_chain_update_task(state, task_id, total=total)
+        report = _water_chain_progress(state, task_id)
+        result = analyze_water_chain(
+            universe, params["from_selection"], params["to_selection"],
+            max_waters=params["max_waters"], start=params["start"],
+            stop=params["stop"], stride=params["stride"], progress=report)
+        count = len(result.frames)
+        if count:
+            _water_chain_update_task(
+                state, task_id, done=count, total=count,
+                current_frame=count - 1)
+        path = _write_water_chain_h5(result, top_path, traj_path, params)
+        token = _water_chain_remember(state, path)
+        download = f"/download/water-chain/{token}"
+        payload = {
+            "query": asdict(result.query),
+            "summary": _water_chain_summary(result.summary),
+            "frames": [_water_chain_frame(frame) for frame in result.frames],
+            "download": download}
+        _water_chain_update_task(
+            state, task_id, state="done", error=None, download=download,
+            payload=payload)
+    except Exception as error:
+        _water_chain_update_task(state, task_id, state="failed",
+                                 error=str(error))
+
+
+def _water_chain_progress(state: Dict[str, Any], task_id: str) -> Any:
+    def report(done: int, total: int) -> None:
+        _water_chain_update_task(
+            state, task_id, done=int(done), total=int(total),
+            current_frame=max(int(done) - 1, 0))
+    return report
+
+
+def _water_chain_total(universe: Any, params: Dict[str, Any]) -> int:
+    try:
+        frames = int(len(universe.trajectory))
+    except Exception:
+        frames = params["stop"]
+    end = min(params["stop"], frames)
+    if end <= params["start"]:
+        return 0
+    return len(range(params["start"], end, params["stride"]))
 
 
 def _water_chain_params(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -668,7 +773,7 @@ def _water_chain_params(payload: Dict[str, Any]) -> Dict[str, Any]:
         "start": _water_chain_integer(payload, "start", 0),
         "stop": _water_chain_integer(payload, "stop"),
         "stride": _water_chain_integer(payload, "stride", 1)}
-    _water_chain_frame_limit(params)
+    _water_chain_frame_range(params)
     if params["max_waters"] < 0 or params["max_waters"] > MAX_WATERS_ALLOWED:
         raise _WaterChainInputError(
             f"max_waters must be between 0 and {MAX_WATERS_ALLOWED}", 422)
@@ -690,17 +795,12 @@ def _water_chain_integer(payload: Dict[str, Any], key: str,
     return int(value)
 
 
-def _water_chain_frame_limit(params: Dict[str, Any]) -> None:
+def _water_chain_frame_range(params: Dict[str, Any]) -> None:
     start, stop, stride = params["start"], params["stop"], params["stride"]
     if start < 0 or stride < 1 or stop <= start:
         raise _WaterChainInputError(
             "invalid frame range: require 0 <= start < stop and stride >= 1",
             422)
-    sampled = len(range(start, stop, stride))
-    if sampled > MAX_WATER_CHAIN_FRAMES:
-        raise _WaterChainInputError(
-            f"too many frames ({sampled}); limit is "
-            f"{MAX_WATER_CHAIN_FRAMES}; reduce stop or increase stride", 422)
 
 
 def _water_chain_paths(root: str, params: Dict[str, Any]
@@ -719,13 +819,8 @@ def _water_chain_paths(root: str, params: Dict[str, Any]
     return topology, trajectory
 
 
-def _water_chain_run(top_path: Path, traj_path: Path,
-                     params: Dict[str, Any]) -> Tuple[Any, str]:
-    universe = _open_water_chain_universe(str(top_path), str(traj_path))
-    result = analyze_water_chain(
-        universe, params["from_selection"], params["to_selection"],
-        max_waters=params["max_waters"], start=params["start"],
-        stop=params["stop"], stride=params["stride"])
+def _write_water_chain_h5(result: Any, top_path: Path, traj_path: Path,
+                          params: Dict[str, Any]) -> str:
     fd, path = tempfile.mkstemp(prefix="dii-water-chain-", suffix=".h5")
     os.close(fd)
     run = RunMeta(
@@ -736,7 +831,7 @@ def _water_chain_run(top_path: Path, traj_path: Path,
         created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
         dii_version=__version__)
     save_water_chain(result, path, run=run)
-    return result, path
+    return path
 
 
 def _open_water_chain_universe(topology: str, trajectory: str) -> Any:
@@ -767,6 +862,55 @@ def _water_chain_frame(frame: Any) -> Dict[str, Any]:
         "path_count_capped": bool(frame.path_count_capped)}
 
 
+def _water_chain_task_lock(state: Dict[str, Any]) -> Any:
+    lock = state.get("water_chain_tasks_lock")
+    if lock is None:
+        lock = threading.RLock()
+        state["water_chain_tasks_lock"] = lock
+    return lock
+
+
+def _water_chain_tasks(state: Dict[str, Any]) -> OrderedDict:
+    return state.setdefault("water_chain_tasks", OrderedDict())
+
+
+def _water_chain_create_task(state: Dict[str, Any]) -> str:
+    with _water_chain_task_lock(state):
+        tasks = _water_chain_tasks(state)
+        task_id = secrets.token_urlsafe(16)
+        while task_id in tasks:
+            task_id = secrets.token_urlsafe(16)
+        tasks[task_id] = {
+            "id": task_id, "state": "running", "done": 0, "total": 0,
+            "current_frame": 0, "download": None, "error": None,
+            "payload": None}
+        _water_chain_trim_tasks(tasks)
+        return task_id
+
+
+def _water_chain_update_task(app_state: Dict[str, Any], task_id: str,
+                             **values: Any) -> None:
+    with _water_chain_task_lock(app_state):
+        task = _water_chain_tasks(app_state).get(task_id)
+        if task is not None:
+            task.update(values)
+
+
+def _water_chain_trim_tasks(tasks: OrderedDict) -> None:
+    while len(tasks) > WATER_CHAIN_DOWNLOAD_LIMIT:
+        victim = next((key for key, value in tasks.items()
+                       if value.get("state") != "running"), None)
+        if victim is None:
+            break
+        tasks.pop(victim)
+
+
+def _water_chain_status(state: Dict[str, Any], task_id: str) -> Optional[Dict[str, Any]]:
+    with _water_chain_task_lock(state):
+        task = _water_chain_tasks(state).get(task_id)
+        return dict(task) if task is not None else None
+
+
 def _water_chain_lock(state: Dict[str, Any]) -> Any:
     lock = state.get("water_chain_lock")
     if lock is None:
@@ -795,6 +939,106 @@ def _water_chain_download_path(state: Dict[str, Any],
             return None
         downloads.move_to_end(token)
         return path if os.path.isfile(path) else None
+
+
+def _water_chain_preview_create(state: Dict[str, Any], root: str,
+                                topology: str, trajectory: str) -> Response:
+    """校验拓扑/轨迹、按文件指纹缓存 mmCIF（不碰 structures）。"""
+    try:
+        top_path = _water_chain_preview_path(root, topology, "topology")
+        traj_path = _water_chain_preview_path(root, trajectory, "trajectory")
+        key = _water_chain_preview_key(top_path, traj_path)
+        if _water_chain_preview_lookup(state, key) is None:
+            universe = _open_water_chain_preview_universe(
+                str(top_path), str(traj_path))
+            text = preview_cif(universe)
+            _water_chain_preview_store(state, key, text)
+    except _WaterChainInputError as error:
+        return _water_chain_error(str(error), error.status)
+    except (ValueError, OSError, RuntimeError) as error:
+        return _water_chain_error(f"preview failed: {error}", 400)
+    except Exception as error:
+        return _water_chain_error(f"preview failed: {error}", 400)
+    return JSONResponse({
+        "ok": True, "preview": key,
+        "cif_url": f"/api/water-chain/preview/{key}/cif"})
+
+
+def _water_chain_preview_path(root: str, path: str, label: str) -> Path:
+    try:
+        resolved = confine(root, path)
+    except ValueError as error:
+        raise _WaterChainInputError(str(error), 400) from None
+    if not resolved.is_file():
+        raise _WaterChainInputError(f"{label} not found: {resolved}", 400)
+    if not os.access(resolved, os.R_OK):
+        raise _WaterChainInputError(
+            f"{label} is not readable: {resolved}", 400)
+    return resolved
+
+
+def _water_chain_preview_key(topology: Path, trajectory: Path) -> str:
+    parts = []
+    for path in (topology, trajectory):
+        stat = path.stat()
+        parts.append(f"{os.path.abspath(path)}|{stat.st_size}|"
+                     f"{stat.st_mtime_ns}")
+    return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def _water_chain_preview_lock(state: Dict[str, Any]) -> Any:
+    lock = state.get("water_chain_preview_lock")
+    if lock is None:
+        lock = threading.RLock()
+        state["water_chain_preview_lock"] = lock
+    return lock
+
+
+def _water_chain_preview_cache(state: Dict[str, Any]) -> OrderedDict:
+    return state.setdefault("water_chain_previews", OrderedDict())
+
+
+def _water_chain_preview_lookup(state: Dict[str, Any],
+                                key: str) -> Optional[str]:
+    with _water_chain_preview_lock(state):
+        cache = _water_chain_preview_cache(state)
+        text = cache.get(key)
+        if text is not None:
+            cache.move_to_end(key)
+        return text
+
+
+def _water_chain_preview_store(state: Dict[str, Any], key: str,
+                               text: str) -> None:
+    with _water_chain_preview_lock(state):
+        cache = _water_chain_preview_cache(state)
+        cache[key] = text
+        cache.move_to_end(key)
+        while len(cache) > WATER_CHAIN_PREVIEW_LIMIT:
+            cache.popitem(last=False)
+
+
+def _water_chain_preview_response(request: Request, text: str) -> Response:
+    headers = {
+        CACHE_CONTROL_HEADER: IMMUTABLE_CACHE_CONTROL,
+        "Vary": "Accept-Encoding"}
+    accept = request.headers.get("accept-encoding", "").lower()
+    if "gzip" in accept:
+        headers["Content-Encoding"] = "gzip"
+        return Response(gzip.compress(text.encode("utf-8")),
+                        media_type=WATER_CHAIN_PREVIEW_MEDIA_TYPE,
+                        headers=headers)
+    return Response(text, media_type=WATER_CHAIN_PREVIEW_MEDIA_TYPE,
+                    headers=headers)
+
+
+def _open_water_chain_preview_universe(topology: str,
+                                       trajectory: str) -> Any:
+    """载入 topology + trajectory 并定位第 0 帧（测试可替换）。"""
+    import MDAnalysis as mda
+    universe = mda.Universe(topology, trajectory)
+    universe.trajectory[0]
+    return universe
 
 
 def _register_matrix_api(app: FastAPI, state: Dict[str, Any]) -> None:

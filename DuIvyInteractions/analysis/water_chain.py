@@ -3,7 +3,8 @@
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import (
+    Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple)
 
 import numpy as np
 from MDAnalysis.lib.distances import (
@@ -150,7 +151,8 @@ def analyze_water_chain(universe: Any, from_selection: str, to_selection: str,
                         endpoint_mode: str = "contact",
                         start: int = 0, stop: Optional[int] = None,
                         stride: int = 1,
-                        contact_distance: float = CONTACT_DISTANCE
+                        contact_distance: float = CONTACT_DISTANCE,
+                        progress: Optional[Callable[[int, int], None]] = None
                         ) -> WaterChainResult:
     """逐帧分析两端点之间的最短水链。"""
     _validate_params(max_waters, hbond_distance, hbond_angle, endpoint_mode,
@@ -166,10 +168,14 @@ def analyze_water_chain(universe: Any, from_selection: str, to_selection: str,
     query = _query(from_selection, to_selection, endpoint_mode,
                    hbond_distance, hbond_angle, max_waters, frames,
                    requested_stop, stride, from_atoms, to_atoms)
-    results = [_analyze_frame(universe, frame, topology, from_meta, to_meta,
-                              max_waters, hbond_distance, hbond_angle,
-                              endpoint_mode, contact_distance)
-               for frame in frames]
+    results = []
+    total = len(frames)
+    for done, frame in enumerate(frames, start=1):
+        results.append(_analyze_frame(
+            universe, frame, topology, from_meta, to_meta, max_waters,
+            hbond_distance, hbond_angle, endpoint_mode, contact_distance))
+        if progress is not None:
+            progress(done, total)
     return WaterChainResult(query=query, frames=tuple(results),
                             summary=_summarize(results, max_waters))
 

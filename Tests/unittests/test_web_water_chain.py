@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """水链 Web 后端：页面 context、参数校验、JSON API、h5 下载。"""
 
+import time
 from collections import OrderedDict
 
 import pytest
@@ -47,6 +48,16 @@ def _payload(root, **overrides):
     return payload
 
 
+def _wait_task(client, task_id, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        data = client.get(f"/api/water-chain/status/{task_id}").json()
+        if data["state"] != "running":
+            return data
+        time.sleep(0.005)
+    raise AssertionError("water-chain task did not finish")
+
+
 def test_water_chain_page_context_and_navigation(tmp_path):
     client, root = _client(tmp_path)
     response = client.get("/water-chain")
@@ -56,7 +67,7 @@ def test_water_chain_page_context_and_navigation(tmp_path):
              "browse_mode": "picker", "root": str(root)}
     context = web_app._water_chain_context(state)
     assert context["title"] == "water chain"
-    assert context["max_frames"] == 200
+    assert context["max_frames"] == 0
     assert context["current_topology"] == ""
     assert context["current_trajectory"] == ""
     assert context["browse_mode"] == "picker"
@@ -88,14 +99,18 @@ def test_post_water_chain_success_and_download(tmp_path, monkeypatch):
                         lambda top, traj: object())
     response = client.post("/api/water-chain", json=_payload(root))
     assert response.status_code == 200
-    data = response.json()
-    assert data["ok"] is True
+    submitted = response.json()
+    assert submitted["ok"] is True and submitted["state"] == "running"
+    assert submitted["task"]
+    data = _wait_task(client, submitted["task"])
+    assert data["state"] == "done"
     assert data["query"]["from_selection"] == "resid 1"
     assert data["summary"]["n_frames"] == 1
     assert data["summary"]["n_waters_histogram"][2] == 1
     assert data["frames"][0]["path"] == [10, 11]
     assert data["frames"][0]["max_waters_exceeded"] is False
     assert data["download"].startswith("/download/water-chain/")
+    assert data["error"] is None
     assert seen["max_waters"] == 8 and seen["start"] == 0
     download = client.get(data["download"])
     assert download.status_code == 200
@@ -113,12 +128,13 @@ def test_post_missing_field_is_friendly_400(tmp_path):
     assert "from_selection" in response.json()["error"]
 
 
-def test_post_frame_limit_is_422(tmp_path):
+def test_large_frame_window_is_not_rejected(tmp_path):
     client, root = _client(tmp_path)
-    response = client.post("/api/water-chain",
-                           json=_payload(root, stop=201, stride=1))
-    assert response.status_code == 422
-    assert "reduce stop or increase stride" in response.json()["error"]
+    payload = _payload(root, start=0, stop=201, stride=200)
+    params = web_app._water_chain_params(payload)
+    assert params["stop"] == 201 and params["stride"] == 200
+    huge = _payload(root, start=0, stop=100000, stride=50000)
+    web_app._water_chain_params(huge)
 
 
 def test_post_invalid_integer_and_range(tmp_path):
@@ -175,7 +191,7 @@ def test_page_passes_required_context_to_template(tmp_path, monkeypatch):
     assert captured["name"] == "water_chain.html"
     context = captured["context"]
     assert context["title"] == "water chain"
-    assert context["max_frames"] == 200
+    assert context["max_frames"] == 0
     assert context["current_topology"] == ""
     assert "types" in context and "root" in context
 
@@ -197,3 +213,84 @@ def test_invalid_frame_ranges_are_422(tmp_path, start, stop, stride):
                                          stride=stride))
     assert response.status_code == 422
     assert "invalid frame range" in response.json()["error"]
+
+
+def test_task_progress_callback_receives_done_total(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    calls = []
+
+    def fake_analyze(universe, from_selection, to_selection, **kwargs):
+        progress = kwargs["progress"]
+        calls.append((1, 2))
+        progress(1, 2)
+        calls.append((2, 2))
+        progress(2, 2)
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: object())
+    task = client.post("/api/water-chain", json=_payload(root)).json()["task"]
+    data = _wait_task(client, task)
+    assert calls == [(1, 2), (2, 2)]
+    assert data["state"] == "done"
+
+
+def test_task_failure_is_reported(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+
+    def fake_analyze(*args, **kwargs):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: object())
+    task = client.post("/api/water-chain", json=_payload(root)).json()["task"]
+    data = _wait_task(client, task)
+    assert data["state"] == "failed"
+    assert "boom" in data["error"]
+    assert data["download"] is None
+    assert "summary" not in data and "frames" not in data
+
+
+def test_task_status_unknown_is_404(tmp_path):
+    client, _ = _client(tmp_path)
+    response = client.get("/api/water-chain/status/missing")
+    assert response.status_code == 404
+    assert response.json()["error"] == "task not found"
+
+
+def test_task_lru_evicts_completed_but_not_running(tmp_path):
+    state = {"water_chain_tasks": OrderedDict(),
+             "water_chain_tasks_lock": web_app.threading.RLock()}
+    ids = [web_app._water_chain_create_task(state) for _ in range(9)]
+    for task_id in ids:
+        web_app._water_chain_update_task(state, task_id, state="done")
+    running = web_app._water_chain_create_task(state)
+    assert len(state["water_chain_tasks"]) == 8
+    assert running in state["water_chain_tasks"]
+    assert state["water_chain_tasks"][running]["state"] == "running"
+
+
+def test_analysis_progress_callback_reports_each_frame():
+    import numpy as np
+    import MDAnalysis as mda
+    from DuIvyInteractions.analysis.water_chain import analyze_water_chain
+
+    positions = np.array([[-3.0, 0.0, 0.0], [3.0, 0.0, 0.0],
+                          [0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
+                          [0.0, 1.0, 0.0]])
+    universe = mda.Universe.empty(5, n_residues=3,
+                                  atom_resindex=[0, 1, 2, 2, 2],
+                                  trajectory=True)
+    universe.add_TopologyAttr("name", ["C", "C", "OW", "HW1", "HW2"])
+    universe.add_TopologyAttr("element", ["C", "C", "O", "H", "H"])
+    universe.add_TopologyAttr("resname", ["LIG", "LIG", "SOL"])
+    universe.add_TopologyAttr("resid", [1, 2, 3])
+    universe.atoms.positions = positions
+    calls = []
+    result = analyze_water_chain(
+        universe, "resid 1", "resid 2", start=0, stop=1, stride=1,
+        max_waters=8, progress=lambda done, total: calls.append((done, total)))
+    assert result.frames[0].n_waters == 1
+    assert calls == [(1, 1)]
