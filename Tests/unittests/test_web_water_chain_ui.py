@@ -18,6 +18,7 @@ APP_CSS = STATIC_DIR / "app.css"
 WC_HTML = TEMPLATE_DIR / "water_chain.html"
 WC_JS = STATIC_DIR / "water_chain.js"
 WC_PICK_JS = STATIC_DIR / "water_chain_pick.js"
+WC_VIEW_JS = STATIC_DIR / "water_chain_view.js"
 
 
 @pytest.fixture(scope="module")
@@ -560,6 +561,151 @@ class TestWaterChainPickScript:
         assert "viewer.dispose()" in text
         assert "__diiWaterChainPickBound" in text
         assert "DiiRouter.onBeforeSwap" in text
+
+
+def _view_function(name: str) -> str:
+    source = WC_VIEW_JS.read_text(encoding="utf-8")
+    match = re.search(r"  function %s\(.*?\n  \}" % re.escape(name),
+                      source, re.S)
+    assert match, "missing function %s" % name
+    return match.group(0)
+
+
+class TestWaterChainResult3D:
+    def test_result_panel_is_hidden_and_sized(self, env):
+        html = _render(env)
+        panel = _element(html, "div", "wcResult3D")
+        assert "panel" in panel
+        assert "hidden" in panel
+        assert "3D water path" in html
+        assert "use Mol* trajectory controls to change frame" in html
+        _element(html, "div", "wcResult3DStatus")
+        viewer = _element(html, "div", "wcResult3DViewer")
+        assert "wc-result-viewer" in viewer
+
+    def test_view_script_loaded_after_molstar(self, env):
+        html = _render(env)
+        assert 'src="/static/water_chain_view.js"' in html
+        assert html.index('src="/static/vendor/molstar.js"') < html.index(
+            'src="/static/water_chain_view.js"')
+        assert html.index('src="/static/water_chain_view.js"') < html.index(
+            'src="/static/water_chain.js"')
+
+    def test_no_per_row_3d_button(self):
+        source = WC_JS.read_text(encoding="utf-8")
+        table = _function_body("renderTable")
+        assert 'createElement("button")' not in table
+        assert "wcRow3D" not in source
+        assert "data-preview" not in source
+
+    def test_result_viewer_css(self):
+        css = APP_CSS.read_text(encoding="utf-8")
+        rule = css[css.index(".wc-result-viewer {"):]
+        rule = rule[:rule.index("}")]
+        assert "position: relative;" in rule
+        assert "width: 100%;" in rule
+        assert "height: 620px;" in rule
+        assert "overflow: hidden;" in rule
+        assert ".wc-result-viewer > div { width: 100%; height: 100%; }" in css
+
+
+class TestWaterChainViewScript:
+    def test_exposes_mount_and_dispose(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        assert "window.DiiWaterChainView = { mount: mount, dispose: dispose }" in text
+        assert "function mount(options)" in text
+        assert "function dispose()" in text
+
+    def test_fetches_topology_and_trajectory_urls(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        for token in ('RESULT_URL = "/api/water-chain/result/"',
+                      '"/topology"', '"/trajectory"',
+                      "kind: MODEL_KIND", 'kind: "coordinates-url"',
+                      "isBinary: true", "format: TRAJECTORY_FORMAT",
+                      "viewer.loadTrajectory({"):
+            assert token in text, token
+        body = _view_function("loadTrajectory")
+        assert 'fetch(base + "/topology")' in body
+        assert 'url: base + "/trajectory"' in body
+
+    def test_native_trajectory_controls_options(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        for token in ("layoutShowControls: true",
+                      "layoutShowLeftPanel: true",
+                      "layoutShowSequence: true",
+                      "viewportShowAnimation: true",
+                      "viewportShowTrajectoryControls: true",
+                      "viewportShowSettings: true"):
+            assert token in text, token
+
+    def test_cartoon_ligand_and_colored_selectors(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        for token in ('buildStaticLayer("polymer", "wc-polymer"',
+                      "{ type: CARTOON_TYPE }",
+                      'buildStaticLayer("ligand", "wc-ligand"',
+                      "COLOR_FROM = 0x3c5488", "COLOR_TO = 0xe64b35",
+                      "COLOR_WATER = 0x0e7490",
+                      'params.color = "uniform";',
+                      "params.colorParams = { value: molstarColor(color) };"):
+            assert token in text, token
+
+    def test_frame_paths_polled_and_rebuilt_only(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        for token in ("Model.TrajectoryInfo", "currentFrameIndex",
+                      "setInterval(pollFrame, FRAME_POLL_MS)",
+                      "clearInterval(frameTimer)", "renderPathForFrame",
+                      "framePaths[String(frame)]",
+                      "deleteComponent(previous)"):
+            assert token in text, token
+        body = _view_function("pollFrame")
+        assert "currentFrameIndex()" in body
+        assert "renderPathForFrame(index" in body
+        assert "selectFrame" not in body
+        assert "applyMolstarFrame" not in body
+        # 无自定义帧控件
+        for token in ("framePrev", "frameNext", 'type="range"', "slider"):
+            assert token not in text, token
+
+    def test_initial_frame_prefers_first_path(self):
+        body = _view_function("framesWithPaths")
+        assert "sort(" in body
+        mount = _view_function("mount")
+        assert "framesWithPaths()" in mount
+        assert "showFrame(first)" in mount
+        assert "renderPathForFrame(target" in mount
+        jump = _view_function("showFrame")
+        assert "update({ modelIndex: frame })" in jump
+        assert "update.commit(" in jump
+
+    def test_dispose_releases_viewer_and_pjax(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        assert "viewer.dispose()" in text
+        assert "__diiWaterChainViewBound" in text
+        assert "DiiRouter.onBeforeSwap" in text
+        body = _view_function("dispose")
+        assert "stopFramePolling()" in body
+        assert 'panel.classList.add("hidden")' in body
+
+    def test_no_innerhtml_or_document_listeners(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        assert "innerHTML" not in text
+        assert "document.addEventListener" not in text
+
+
+class TestResult3DMountHook:
+    def test_mounts_after_done_and_disposes_on_rerun(self):
+        text = WC_JS.read_text(encoding="utf-8")
+        assert "function mountResult3D(status, task)" in text
+        assert "DiiWaterChainView" in text
+        assert "from_selectors: status.from_selectors || []" in text
+        assert "to_selectors: status.to_selectors || []" in text
+        assert "frame_paths: status.frame_paths || {}" in text
+        poll = _function_body("pollStatus")
+        assert "mountResult3D(status, task)" in poll
+        assert poll.index("render(status)") < poll.index(
+            "mountResult3D(status, task)")
+        submit = _function_body("onSubmit")
+        assert "disposeResult3D();" in submit
 
 
 def test_route_renders_page_with_context(monkeypatch, tmp_path):

@@ -96,6 +96,13 @@
   </div>
 </div>
 
+<div id="wcResult3D" class="panel hidden">
+  <h2>3D water path</h2>
+  <p class="hint">use Mol* trajectory controls to change frame; waters are the shortest path for that frame.</p>
+  <div id="wcResult3DStatus" class="run-status" role="status"></div>
+  <div id="wcResult3DViewer" class="wc-result-viewer"></div>
+</div>
+
 <div id="wcPickModal" class="wc-pick-modal hidden">
   <div class="wc-pick-panel" role="dialog" aria-modal="true">
     <div class="wc-pick-head">
@@ -122,5 +129,6 @@
 <script src="/static/plotly-basic.min.js" data-once></script>
 {% if wc_browse == "server" %}<script src="/static/filepick.js"></script>{% endif %}
 <script src="/static/water_chain_pick.js"></script>
+<script src="/static/water_chain_view.js"></script>
 <script src="/static/water_chain.js"></script>
 {% endblock %}

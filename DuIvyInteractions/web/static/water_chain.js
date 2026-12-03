@@ -97,6 +97,23 @@
     };
   }
 
+  /* 结果 3D：water_chain_view.js 提供 mount/dispose（无该脚本时静默跳过） */
+  function mountResult3D(status, task) {
+    var view = window.DiiWaterChainView;
+    if (!view || typeof view.mount !== "function") return;
+    view.mount({
+      task: task,
+      from_selectors: status.from_selectors || [],
+      to_selectors: status.to_selectors || [],
+      frame_paths: status.frame_paths || {}
+    });
+  }
+
+  function disposeResult3D() {
+    var view = window.DiiWaterChainView;
+    if (view && typeof view.dispose === "function") view.dispose();
+  }
+
   function readJson(resp) {
     return resp.json().then(function (data) {
       if (!resp.ok) {
@@ -183,6 +200,7 @@
           render(status);
           setStatus("done", false);
           finishBusy();
+          mountResult3D(status, task);
           return;
         }
         if (status.state === "failed") {
@@ -212,6 +230,7 @@
     busy = true;
     submitBtn.disabled = true;
     clearPoll();
+    disposeResult3D();
     resetProgress();
     resultEl.classList.add("hidden");
     setStatus("starting water-chain task…", false);

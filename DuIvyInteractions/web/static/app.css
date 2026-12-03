@@ -1324,6 +1324,18 @@ tr.clickable { cursor: pointer; }
 }
 /* Mol* Viewer.create 会插入一个内部 div；不给尺寸会按视口/默认值撑开 */
 .wc-pick-viewer > div { width: 100%; height: 100%; }
+
+/* 水链结果 3D：固定 620px 高，宽度 100%，不是全屏 */
+.wc-result-viewer {
+  position: relative;
+  width: 100%;
+  height: 620px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: #fff;
+}
+.wc-result-viewer > div { width: 100%; height: 100%; }
 .wc-pick-foot {
   display: flex;
   align-items: center;

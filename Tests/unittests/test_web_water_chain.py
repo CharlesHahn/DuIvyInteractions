@@ -3,6 +3,7 @@
 
 import time
 from collections import OrderedDict
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -46,6 +47,13 @@ def _payload(root, **overrides):
         "max_waters": 8, "start": 0, "stop": 2, "stride": 1}
     payload.update(overrides)
     return payload
+
+
+class _FakeUniverse:
+    def __init__(self):
+        self.trajectory = [None, None]
+        self.residues = [SimpleNamespace(resid=index + 1)
+                         for index in range(12)]
 
 
 def _wait_task(client, task_id, timeout=3.0):
@@ -96,7 +104,9 @@ def test_post_water_chain_success_and_download(tmp_path, monkeypatch):
 
     monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
     monkeypatch.setattr(web_app, "_open_water_chain_universe",
-                        lambda top, traj: object())
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
     response = client.post("/api/water-chain", json=_payload(root))
     assert response.status_code == 200
     submitted = response.json()
@@ -109,6 +119,10 @@ def test_post_water_chain_success_and_download(tmp_path, monkeypatch):
     assert data["summary"]["n_waters_histogram"][2] == 1
     assert data["frames"][0]["path"] == [10, 11]
     assert data["frames"][0]["max_waters_exceeded"] is False
+    assert data["from_selectors"] == ["chain A and resi 1"]
+    assert data["to_selectors"] == ["chain A and resi 2"]
+    assert data["frame_paths"] == {
+        "0": ["chain A and resi 11", "chain A and resi 12"]}
     assert data["download"].startswith("/download/water-chain/")
     assert data["error"] is None
     assert seen["max_waters"] == 8 and seen["start"] == 0
@@ -229,7 +243,9 @@ def test_task_progress_callback_receives_done_total(tmp_path, monkeypatch):
 
     monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
     monkeypatch.setattr(web_app, "_open_water_chain_universe",
-                        lambda top, traj: object())
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
     task = client.post("/api/water-chain", json=_payload(root)).json()["task"]
     data = _wait_task(client, task)
     assert calls == [(1, 2), (2, 2)]
@@ -294,3 +310,61 @@ def test_analysis_progress_callback_reports_each_frame():
         max_waters=8, progress=lambda done, total: calls.append((done, total)))
     assert result.frames[0].n_waters == 1
     assert calls == [(1, 1)]
+
+
+def test_result_3d_topology_and_trajectory_endpoints(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    calls = {"open": 0, "cif": 0}
+
+    def fake_analyze(universe, from_selection, to_selection, **kwargs):
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
+
+    def fake_open(top, traj):
+        calls["open"] += 1
+        return _FakeUniverse()
+
+    def fake_cif(universe):
+        calls["cif"] += 1
+        return "data_full\n"
+
+    monkeypatch.setattr(web_app, "_open_water_chain_result_universe", fake_open)
+    monkeypatch.setattr(web_app, "cached_cif", fake_cif)
+    task = client.post("/api/water-chain", json=_payload(root)).json()["task"]
+    _wait_task(client, task)
+    topology = client.get(
+        f"/api/water-chain/result/{task}/topology",
+        headers={"Accept-Encoding": "identity"})
+    assert topology.status_code == 200
+    assert topology.text == "data_full\n"
+    assert topology.headers["content-type"].startswith(
+        "chemical/x-mmcif")
+    assert topology.headers["cache-control"] == (
+        "private, max-age=31536000, immutable")
+    assert calls == {"open": 1, "cif": 1}
+    client.get(f"/api/water-chain/result/{task}/topology",
+               headers={"Accept-Encoding": "identity"})
+    assert calls == {"open": 1, "cif": 1}
+    trajectory = client.get(
+        f"/api/water-chain/result/{task}/trajectory")
+    assert trajectory.status_code == 200
+    assert trajectory.content == b"fake xtc"
+    assert trajectory.headers["content-type"].startswith(
+        "application/octet-stream")
+
+
+def test_result_3d_rejects_unknown_and_unfinished_tasks():
+    state = {"water_chain_tasks": OrderedDict(),
+             "water_chain_tasks_lock": web_app.threading.RLock()}
+    missing = web_app._water_chain_done_task(state, "nope")
+    assert isinstance(missing, web_app.JSONResponse)
+    assert missing.status_code == 404
+    state["water_chain_tasks"]["running"] = {
+        "state": "running", "topology": "/tmp/t", "trajectory": "/tmp/x"}
+    unfinished = web_app._water_chain_done_task(state, "running")
+    assert unfinished.status_code == 409
