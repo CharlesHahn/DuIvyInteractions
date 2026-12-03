@@ -1,0 +1,294 @@
+/* 水链页：POST /api/water-chain → summary / 表格 / Plotly 曲线 / CSV 下载。
+   所有监听都绑定在页面元素上（无 document 级监听），pjax 重放不会累积。 */
+(function () {
+  "use strict";
+  var API_URL = "/api/water-chain";
+  var PICK_URL = "/api/pick";
+  var PICK_BODY = "mode=file&kind=structure";
+  var TABLE_LIMIT = 200;
+  var PATH_LIMIT = 20;
+  var MAX_WATERS_DEFAULT = 8;
+  var STOP_DEFAULT = 100;
+  var STRIDE_DEFAULT = 1;
+  var VALUE_DIGITS = 3;
+  var TIME_DIGITS = 2;
+
+  var submitBtn = document.getElementById("wcSubmit");
+  var statusEl = document.getElementById("wcStatus");
+  var resultEl = document.getElementById("wcResult");
+  if (!submitBtn || !statusEl || !resultEl) return;
+  var summaryEl = document.getElementById("wcSummary");
+  var tableEl = document.getElementById("wcTable");
+  var chartEl = document.getElementById("wcChart");
+  var downloadEl = document.getElementById("wcDownload");
+  var busy = false;
+
+  var SUMMARY_FIELDS = [
+    ["n_frames", "frames", 0],
+    ["mean_n_waters", "mean waters", 2],
+    ["occupancy", "occupancy", VALUE_DIGITS],
+    ["disconnected_fraction", "disconnected fraction", VALUE_DIGITS],
+    ["truncated_fraction", "truncated fraction", VALUE_DIGITS],
+    ["n_truncated", "truncated frames", 0],
+    ["n_waters_histogram", "waters histogram", 0]
+  ];
+  var TABLE_COLUMNS = ["frame", "time (ps)", "n_waters", "connected",
+                       "shortest paths", "path", "max waters exceeded",
+                       "paths capped"];
+
+  function byId(id) { return document.getElementById(id); }
+
+  function textOf(id) {
+    var el = byId(id);
+    return el ? String(el.value || "").trim() : "";
+  }
+
+  function intOf(id, fallback) {
+    var value = parseInt(textOf(id), 10);
+    return isFinite(value) ? value : fallback;
+  }
+
+  function setStatus(text, isError) {
+    statusEl.textContent = text || "";
+    statusEl.classList.toggle("error", !!isError);
+  }
+
+  function clear(node) {
+    if (!node) return;
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function cell(text, tag) {
+    var node = document.createElement(tag || "td");
+    node.textContent = text;
+    return node;
+  }
+
+  function formatNumber(value, digits) {
+    if (typeof value !== "number" || !isFinite(value)) {
+      return value === undefined || value === null ? "—" : String(value);
+    }
+    if (value % 1 === 0) return String(value);
+    return value.toFixed(digits);
+  }
+
+  function formatPath(path) {
+    if (!path || !path.length) return "—";
+    var shown = path.slice(0, PATH_LIMIT).join(" → ");
+    return path.length > PATH_LIMIT ? shown + " …" : shown;
+  }
+
+  function payload() {
+    return {
+      topology: textOf("wcTopology"),
+      trajectory: textOf("wcTrajectory"),
+      from_selection: textOf("wcFrom"),
+      to_selection: textOf("wcTo"),
+      max_waters: intOf("wcMaxWaters", MAX_WATERS_DEFAULT),
+      start: intOf("wcStart", 0),
+      stop: intOf("wcStop", STOP_DEFAULT),
+      stride: intOf("wcStride", STRIDE_DEFAULT)
+    };
+  }
+
+  function readJson(resp) {
+    return resp.json().then(function (data) {
+      if (!resp.ok) {
+        throw new Error(data && data.error ? String(data.error)
+          : "HTTP " + resp.status);
+      }
+      return data;
+    }, function () {
+      throw new Error("HTTP " + resp.status);
+    });
+  }
+
+  function validate(data) {
+    if (!data.topology || !data.trajectory) return "topology and trajectory are required";
+    if (!data.from_selection || !data.to_selection) return "from/to selections are required";
+    if (!isFinite(data.max_waters) || data.max_waters < 1) return "max waters must be >= 1";
+    if (!isFinite(data.stride) || data.stride < 1) return "stride must be >= 1";
+    return "";
+  }
+
+  function onSubmit() {
+    if (busy) return;
+    var data = payload();
+    var problem = validate(data);
+    if (problem) {
+      setStatus(problem, true);
+      return;
+    }
+    busy = true;
+    submitBtn.disabled = true;
+    setStatus("running water-chain analysis…", false);
+    fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data)
+    }).then(readJson).then(function (result) {
+      if (!result || result.ok === false) {
+        throw new Error(result && result.error ? String(result.error)
+          : "water-chain failed");
+      }
+      render(result);
+      setStatus("done", false);
+    }).catch(function (error) {
+      setStatus(error && error.message ? error.message
+        : "water-chain failed", true);
+    }).then(function () {
+      busy = false;
+      submitBtn.disabled = false;
+    });
+  }
+
+  function render(result) {
+    resultEl.classList.remove("hidden");
+    renderSummary(result.summary || {});
+    var frames = result.frames || [];
+    renderTable(frames);
+    renderChart(frames);
+    renderDownload(result.download);
+  }
+
+  function renderSummary(summary) {
+    clear(summaryEl);
+    if (!summaryEl) return;
+    SUMMARY_FIELDS.forEach(function (field) {
+      var value = summary[field[0]];
+      if (value === undefined || value === null) return;
+      var row = document.createElement("div");
+      var label = document.createElement("span");
+      label.className = "k";
+      label.textContent = field[1];
+      var shown = document.createElement("span");
+      shown.className = "v";
+      shown.textContent = Array.isArray(value)
+        ? value.join(" · ")
+        : formatNumber(value, field[2]);
+      row.appendChild(label);
+      row.appendChild(shown);
+      summaryEl.appendChild(row);
+    });
+  }
+
+  function renderTable(frames) {
+    clear(tableEl);
+    if (!tableEl) return;
+    if (!frames.length) {
+      tableEl.textContent = "no frames";
+      return;
+    }
+    var table = document.createElement("table");
+    var thead = document.createElement("thead");
+    var head = document.createElement("tr");
+    TABLE_COLUMNS.forEach(function (name) {
+      head.appendChild(cell(name, "th"));
+    });
+    thead.appendChild(head);
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    frames.slice(0, TABLE_LIMIT).forEach(function (row) {
+      var tr = document.createElement("tr");
+      tr.appendChild(cell(row.frame));
+      tr.appendChild(cell(formatNumber(row.time, TIME_DIGITS)));
+      tr.appendChild(cell(formatNumber(row.n_waters, 0)));
+      tr.appendChild(cell(row.connected ? "yes" : "no"));
+      tr.appendChild(cell(formatNumber(row.n_shortest_paths, 0)));
+      tr.appendChild(cell(formatPath(row.path)));
+      tr.appendChild(cell(row.max_waters_exceeded ? "yes" : "no"));
+      tr.appendChild(cell(row.path_count_capped ? "yes" : "no"));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    tableEl.appendChild(table);
+    if (frames.length > TABLE_LIMIT) {
+      var note = document.createElement("p");
+      note.className = "hint";
+      note.textContent = "showing first " + TABLE_LIMIT + " of " +
+        frames.length + " frames";
+      tableEl.appendChild(note);
+    }
+  }
+
+  function renderChart(frames) {
+    if (!chartEl) return;
+    clear(chartEl);
+    if (!frames.length) {
+      chartEl.textContent = "no frames";
+      return;
+    }
+    if (typeof Plotly === "undefined" ||
+        typeof Plotly.newPlot !== "function") {
+      chartEl.textContent = "Plotly is unavailable; see the table above";
+      return;
+    }
+    var xs = [], ys = [];
+    frames.forEach(function (row) {
+      xs.push(row.frame);
+      ys.push(row.n_waters);
+    });
+    Plotly.newPlot(chartEl, [{
+      x: xs, y: ys, type: "scatter", mode: "lines+markers",
+      name: "n_waters", line: { color: "#3c5488" }
+    }], {
+      margin: { t: 20, r: 12, b: 42, l: 46 },
+      xaxis: { title: "frame" },
+      yaxis: { title: "n_waters" }
+    }, { responsive: true, displaylogo: false });
+  }
+
+  function renderDownload(href) {
+    if (!downloadEl) return;
+    if (!href) {
+      downloadEl.classList.add("hidden");
+      return;
+    }
+    downloadEl.href = String(href);
+    downloadEl.classList.remove("hidden");
+  }
+
+  function bindBrowse(buttonId, inputId) {
+    var button = byId(buttonId);
+    if (!button) return;
+    button.addEventListener("click", function () {
+      var target = byId(inputId);
+      if (!target) return;
+      var picker = window.DiiFilePick;
+      if (picker && typeof picker.open === "function" &&
+          document.getElementById("filepickModal")) {
+        picker.open({
+          kind: "file",
+          onPick: function (path) { target.value = String(path || ""); }
+        });
+        return;
+      }
+      setStatus("looking up a folder…", false);
+      fetch(PICK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: PICK_BODY
+      }).then(function (resp) {
+        return resp.json().then(function (data) {
+          return { ok: resp.ok, data: data };
+        }, function () {
+          return { ok: false, data: null };
+        });
+      }).then(function (result) {
+        if (result.ok && result.data && result.data.path) {
+          target.value = String(result.data.path);
+          setStatus("", false);
+          return;
+        }
+        setStatus(result.data && result.data.error
+          ? String(result.data.error) : "browse failed", true);
+      }, function () {
+        setStatus("browse failed: network error", true);
+      });
+    });
+  }
+
+  bindBrowse("wcBrowseTopology", "wcTopology");
+  bindBrowse("wcBrowseTrajectory", "wcTrajectory");
+  submitBtn.addEventListener("click", onSubmit);
+})();
