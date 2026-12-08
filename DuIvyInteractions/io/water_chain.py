@@ -6,14 +6,15 @@ import stat
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 import h5py
 import numpy as np
 
 from .. import __version__
 from ..analysis.water_chain import (
-    WaterChainFrame, WaterChainQuery, WaterChainResult, WaterChainSummary)
+    WaterChainFrame, WaterChainParticipation, WaterChainQuery,
+    WaterChainResult, WaterChainSummary, participation_from_frames)
 from .h5 import RunMeta, load_run_meta, save_run_group
 
 FORMAT_VERSION = "1.0"
@@ -51,6 +52,8 @@ def _write_file(handle: h5py.File, result: WaterChainResult,
     _write_query(handle, result.query)
     _write_frames(handle, result.frames)
     _write_summary(handle, result.summary)
+    rows = result.participation or participation_from_frames(result.frames)
+    _write_participation(handle, rows)
 
 
 def _write_query(handle: h5py.File, query: WaterChainQuery) -> None:
@@ -110,6 +113,20 @@ def _write_summary(handle: h5py.File, summary: WaterChainSummary) -> None:
              np.asarray(summary.n_waters_histogram, dtype=np.int64))
 
 
+def _write_participation(
+        handle: h5py.File,
+        rows: Tuple[WaterChainParticipation, ...]) -> None:
+    group = handle.create_group("participation")
+    _dataset(group, "residue_id",
+             np.array([row.residue_id for row in rows], dtype=np.int32))
+    _dataset(group, "frames",
+             np.array([row.frames for row in rows], dtype=np.int32))
+    _dataset(group, "fraction",
+             np.array([row.fraction for row in rows], dtype=np.float64))
+    _dataset(group, "max_run",
+             np.array([row.max_run for row in rows], dtype=np.int32))
+
+
 def _dataset(group: h5py.Group, name: str, values: np.ndarray) -> None:
     group.create_dataset(name, data=values, compression="gzip")
 
@@ -124,16 +141,20 @@ def load_water_chain(path: str) -> WaterChainResult:
         kind, version = handle.attrs.get("kind"), handle.attrs.get("format_version")
         if kind != KIND or version != FORMAT_VERSION:
             raise ValueError(f"not a water_chain v{FORMAT_VERSION} file: {path}")
+        frames = _read_frames(handle["frames"])
+        participation = _read_participation(handle, frames)
         result = WaterChainResult(
             query=_read_query(handle["query"]),
-            frames=_read_frames(handle["frames"]),
+            frames=frames,
             summary=_read_summary(handle["summary"]),
             created_at=str(handle.attrs.get("created_at", "")),
-            dii_version=str(handle.attrs.get("dii_version", "")))
+            dii_version=str(handle.attrs.get("dii_version", "")),
+            participation=participation)
     return WaterChainResult(
         query=result.query, frames=result.frames, summary=result.summary,
         created_at=result.created_at, dii_version=result.dii_version,
-        run=load_run_meta(os.fspath(path)))
+        run=load_run_meta(os.fspath(path)),
+        participation=result.participation)
 
 
 def _read_query(group: h5py.Group) -> WaterChainQuery:
@@ -175,6 +196,20 @@ def _read_frames(group: h5py.Group) -> tuple:
             max_waters_exceeded=bool(
                 group["max_waters_exceeded"][index])))
     return tuple(frames)
+
+
+def _read_participation(handle: h5py.File, frames: tuple
+                       ) -> Tuple[WaterChainParticipation, ...]:
+    if "participation" not in handle:
+        return participation_from_frames(frames)
+    group = handle["participation"]
+    return tuple(
+        WaterChainParticipation(
+            residue_id=int(group["residue_id"][index]),
+            frames=int(group["frames"][index]),
+            fraction=float(group["fraction"][index]),
+            max_run=int(group["max_run"][index]))
+        for index in range(len(group["residue_id"])))
 
 
 def _read_summary(group: h5py.Group) -> WaterChainSummary:

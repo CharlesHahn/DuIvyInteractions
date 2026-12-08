@@ -3,10 +3,13 @@
 (function () {
   "use strict";
   var API_URL = "/api/water-chain";
+  var LOAD_URL = "/api/water-chain/load";
   var STATUS_URL = "/api/water-chain/status/";
   var POLL_INTERVAL_MS = 500;
   var PICK_URL = "/api/pick";
   var PICK_BODY = "mode=file&kind=structure";
+  var PICK_DIR_BODY = "mode=dir";
+  var H5_PICK_BODY = "mode=file&kind=h5";
   var TABLE_LIMIT = 200;
   var PATH_LIMIT = 20;
   var MAX_WATERS_DEFAULT = 8;
@@ -28,7 +31,10 @@
   var downloadEl = document.getElementById("wcDownload");
   var progressEl = document.getElementById("wcProgress");
   var progressText = document.getElementById("wcProgressText");
+  var progressWrap = document.getElementById("wcProgressWrap");
   var cancelBtn = document.getElementById("wcCancel");
+  var loadButton = document.getElementById("wcLoadH5");
+  var loadStatusEl = document.getElementById("wcLoadStatus");
   var busy = false;
   var cancelling = false;
   var pollTimer = null;
@@ -99,7 +105,8 @@
       max_waters: intOf("wcMaxWaters", MAX_WATERS_DEFAULT),
       start: intOf("wcStart", 0),
       stop: intOf("wcStop", STOP_DEFAULT),
-      stride: intOf("wcStride", STRIDE_DEFAULT)
+      stride: intOf("wcStride", STRIDE_DEFAULT),
+      output_dir: textOf("wcOutputDir")
     };
   }
 
@@ -167,8 +174,75 @@
     clearPoll();
     finishBusy();
     hideCancel();
+    hideProgress();
+    setLoadStatus("", false);
     setStatus(error && error.message ? error.message
       : "water-chain failed", true);
+  }
+
+  function setLoadStatus(text, isError) {
+    if (!loadStatusEl) return;
+    loadStatusEl.textContent = text || "";
+    loadStatusEl.classList.toggle("error", !!isError);
+  }
+
+  /* 选择 water_chain.h5：server 用 filepick（kind h5），picker 模式走 /api/pick */
+  function chooseH5() {
+    var picker = window.DiiFilePick;
+    if (picker && typeof picker.open === "function" &&
+        document.getElementById("filepickModal")) {
+      picker.open({ kind: "h5", onPick: loadH5 });
+      return;
+    }
+    setLoadStatus("looking up a water_chain.h5…", false);
+    fetch(PICK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: H5_PICK_BODY
+    }).then(function (resp) {
+      return resp.json().then(function (data) {
+        return { ok: resp.ok, data: data };
+      }, function () {
+        return { ok: false, data: null };
+      });
+    }).then(function (result) {
+      if (result.ok && result.data && result.data.path) {
+        loadH5(String(result.data.path));
+        return;
+      }
+      setLoadStatus(result.data && result.data.error
+        ? String(result.data.error) : "browse failed", true);
+    }, function () {
+      setLoadStatus("browse failed: network error", true);
+    });
+  }
+
+  /* 加载已有 h5：不重算，返回 task 后复用现有轮询/渲染/3D */
+  function loadH5(path) {
+    var h5 = String(path || "").trim();
+    if (!h5) return;
+    setLoadStatus("loading water_chain.h5…", false);
+    fetch(LOAD_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ h5: h5 })
+    }).then(readJson).then(function (result) {
+      var task = result && result.task ? String(result.task) : "";
+      if (!task) throw new Error("load failed: no task");
+      activeTask = task;
+      busy = true;
+      submitBtn.disabled = true;
+      hideProgress();
+      hideCancel();
+      setTaskInUrl(task);
+      setStatus("loading water_chain.h5…", false);
+      startPoll();
+    }).catch(function (error) {
+      setLoadStatus(error && error.message ? error.message : "load failed",
+        true);
+      busy = false;
+      submitBtn.disabled = false;
+    });
   }
 
   function showCancel() {
@@ -240,8 +314,19 @@
     busy = true;
     submitBtn.disabled = true;
     showCancel();
+    showProgress();
     setStatus("restoring task…", false);
     startPoll();
+  }
+
+  function showProgress() {
+    if (!progressWrap) return;
+    progressWrap.classList.remove("hidden");
+  }
+
+  function hideProgress() {
+    if (!progressWrap) return;
+    progressWrap.classList.add("hidden");
   }
 
   function resetProgress() {
@@ -285,6 +370,8 @@
               " frames (100%)";
           }
           render(status);
+          hideProgress();
+          setLoadStatus("", false);
           setStatus("done", false);
           finishBusy();
           mountResult3D(status, task);
@@ -297,6 +384,8 @@
         if (status.state === "cancelled") {
           clearPoll();
           hideCancel();
+          hideProgress();
+          setLoadStatus("", false);
           finishBusy();
           setStatus("cancelled", false);
           return;
@@ -331,6 +420,8 @@
     clearPoll();
     disposeResult3D();
     hideCancel();
+    hideProgress();
+    setLoadStatus("", false);
     clearTaskFromUrl();
     resetProgress();
     resultEl.classList.add("hidden");
@@ -346,6 +437,7 @@
       }
       activeTask = String(result.task);
       showCancel();
+      showProgress();
       setTaskInUrl(activeTask);
       setStatus("running in the background…", false);
       startPoll();
@@ -361,6 +453,7 @@
     renderTable(frames);
     renderChart(frames);
     renderDownload(result.download);
+    renderOutputPath(result.output_path);
     renderWaterStats(result.water_participation || []);
   }
 
@@ -496,9 +589,23 @@
     downloadEl.classList.remove("hidden");
   }
 
-  function bindBrowse(buttonId, inputId) {
+  /* 填写 output_dir 时后端把 h5 存到该目录：done 显示 saved to ... */
+  function renderOutputPath(path) {
+    var outputEl = byId("wcOutputPath");
+    if (!outputEl) return;
+    if (!path) {
+      outputEl.textContent = "";
+      outputEl.classList.add("hidden");
+      return;
+    }
+    outputEl.textContent = "saved to " + String(path);
+    outputEl.classList.remove("hidden");
+  }
+
+  function bindBrowse(buttonId, inputId, kind) {
     var button = byId(buttonId);
     if (!button) return;
+    var wantDir = kind === "dir";
     button.addEventListener("click", function () {
       var target = byId(inputId);
       if (!target) return;
@@ -506,16 +613,17 @@
       if (picker && typeof picker.open === "function" &&
           document.getElementById("filepickModal")) {
         picker.open({
-          kind: "file",
+          kind: wantDir ? "dir" : "file",
           onPick: function (path) { target.value = String(path || ""); }
         });
         return;
       }
-      setStatus("looking up a folder…", false);
+      setStatus(wantDir ? "looking up a folder…" : "looking up a structure file…",
+        false);
       fetch(PICK_URL, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: PICK_BODY
+        body: wantDir ? PICK_DIR_BODY : PICK_BODY
       }).then(function (resp) {
         return resp.json().then(function (data) {
           return { ok: resp.ok, data: data };
@@ -550,9 +658,11 @@
     });
   }
 
-  bindBrowse("wcBrowseTopology", "wcTopology");
-  bindBrowse("wcBrowseTrajectory", "wcTrajectory");
+  bindBrowse("wcBrowseTopology", "wcTopology", "file");
+  bindBrowse("wcBrowseTrajectory", "wcTrajectory", "file");
+  bindBrowse("wcBrowseOutput", "wcOutputDir", "dir");
   submitBtn.addEventListener("click", onSubmit);
   if (cancelBtn) cancelBtn.addEventListener("click", cancelTask);
+  if (loadButton) loadButton.addEventListener("click", chooseH5);
   restoreTask();
 })();

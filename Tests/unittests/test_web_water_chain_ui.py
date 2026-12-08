@@ -126,11 +126,17 @@ class TestWaterChainTemplate:
                                 ("wcStride", "input"),
                                 ("wcSubmit", "button"),
                                 ("wcCancel", "button"),
+                                ("wcLoadH5", "button"),
+                                ("wcLoadStatus", "span"),
+                                ("wcOutputDir", "input"),
+                                ("wcBrowseOutput", "button"),
+                                ("wcOutputPath", "p"),
                                 ("wcStatus", "span"),
                                 ("wcWaterStats", "div"),
                                 ("wcSummary", "div"), ("wcTable", "div"),
                                 ("wcChart", "div"), ("wcDownload", "a"),
                                 ("wcProgress", "progress"),
+                                ("wcProgressWrap", "div"),
                                 ("wcProgressText", "span")):
             _element(html, tag, element_id)
 
@@ -150,8 +156,17 @@ class TestWaterChainTemplate:
         assert 'value="100"' in _element(html, "input", "wcStop")
         assert 'value="1"' in _element(html, "input", "wcStride")
 
+    def test_output_dir_field_and_hint(self, env):
+        html = _render(env)
+        output = _element(html, "input", "wcOutputDir")
+        assert 'placeholder="blank = temporary file + download"' in output
+        # 排版精简：不再有这条 output 说明
+        assert "blank writes a temporary file" not in html
+
     def test_background_progress_area(self, env):
         html = _render(env)
+        wrap = _element(html, "div", "wcProgressWrap")
+        assert "hidden" in wrap
         progress = _element(html, "progress", "wcProgress")
         assert 'max="100"' in progress
         assert 'value="0"' in progress
@@ -159,6 +174,15 @@ class TestWaterChainTemplate:
         assert "runs in background" in html
         assert "at most" not in html
         assert "max_frames" not in html
+        css = APP_CSS.read_text(encoding="utf-8")
+        rule = css[css.index(".wc-progress progress {"):]
+        rule = rule[:rule.index("}")]
+        assert "flex: 1;" in rule
+        assert "width: auto;" in rule
+        assert "height: 8px;" in rule
+        assert "border-radius: 4px;" in rule
+        assert "accent-color: var(--accent);" in rule
+        assert "width: 220px" not in rule
 
     def test_selections_prefilled_with_examples(self, env):
         html = _render(env)
@@ -295,6 +319,42 @@ class TestWaterChainScript:
         assert "showCancel();" in submit
         assert "setTaskInUrl(activeTask);" in submit
 
+    def test_progress_wrap_visibility(self):
+        text = WC_JS.read_text(encoding="utf-8")
+        assert ('var progressWrap = document.getElementById("wcProgressWrap");'
+                in text)
+        assert "function showProgress()" in text
+        assert "function hideProgress()" in text
+        submit = _function_body("onSubmit")
+        assert "showProgress();" in submit
+        assert "hideProgress();" in submit
+        restore = _function_body("restoreTask")
+        assert "showProgress();" in restore
+        poll = _function_body("pollStatus")
+        assert "hideProgress();" in poll
+        assert "showProgress();" not in poll
+        failed = _function_body("finishWithError")
+        assert "hideProgress();" in failed
+
+    def test_output_dir_payload_and_browse_mode(self):
+        text = WC_JS.read_text(encoding="utf-8")
+        assert 'output_dir: textOf("wcOutputDir")' in text
+        assert 'PICK_BODY = "mode=file&kind=structure"' in text
+        assert 'PICK_DIR_BODY = "mode=dir"' in text
+        assert 'bindBrowse("wcBrowseOutput", "wcOutputDir", "dir")' in text
+        assert 'kind: wantDir ? "dir" : "file"' in text
+        assert "body: wantDir ? PICK_DIR_BODY : PICK_BODY" in text
+
+    def test_output_path_rendered_on_done(self):
+        text = WC_JS.read_text(encoding="utf-8")
+        body = _function_body("renderOutputPath")
+        assert '"saved to " + String(path)' in body
+        assert 'outputEl.classList.add("hidden")' in body
+        render = _function_body("render")
+        assert "renderOutputPath(result.output_path)" in render
+        assert render.index("renderDownload(result.download)") < render.index(
+            "renderOutputPath(result.output_path)")
+
     def test_water_stats_table(self):
         text = WC_JS.read_text(encoding="utf-8")
         assert "STATS_LIMIT = 20" in text
@@ -328,18 +388,170 @@ class TestWaterChainPicker:
         assert '<meta name="dii-structure-csp" content="1">' in html
         assert html.index('name="dii-structure-csp"') < html.index("</head>")
 
-    def test_pick_buttons_live_beside_inputs(self, env):
+    def test_pick_buttons_in_input_row(self, env):
         html = _render(env)
-        for input_id, button_id in (("wcFrom", "wcPickFromBtn"),
-                                    ("wcTo", "wcPickToBtn")):
+        for input_id, button_id, label in (
+                ("wcFrom", "wcPickFromBtn", "pick from 3D"),
+                ("wcTo", "wcPickToBtn", "pick to 3D")):
             row = re.search(
                 r'<div class="run-input-row">(?:(?!</div>).)*id="%s".*?</div>'
                 % input_id, html, re.S)
             assert row, "input row for %s missing" % input_id
+            # selection 与 pick 同一行（现代 attached input group）
             assert 'id="%s"' % button_id in row.group(0)
+            assert label in row.group(0)
+        assert "wc-pick-row" not in html
         for legacy in ('"wcPreviewLoad"', '"wcPickFrom"', '"wcPickTo"',
                        '"wcPickClear"', "wc-picker-panel", "wc-pick-mode"):
             assert legacy not in html, legacy
+
+    def test_run_grid_layout(self, env):
+        html = _render(env)
+        assert 'class="wc-run-grid"' in html
+        assert 'class="wc-quick-row"' in html
+        assert '<label for="wcStart">start</label>' in html
+        assert ('<label for="wcStop" title="stop is exclusive">stop</label>'
+                in html)
+        assert '<label for="wcStride">step</label>' in html
+        assert 'id="wcStride"' in html
+        for name in ("wc-field-topology", "wc-field-trajectory",
+                     "wc-field-output", "wc-field-from", "wc-field-to",
+                     "wc-field-max-waters", "wc-field-start",
+                     "wc-field-stop", "wc-field-stride"):
+            assert name in html, name
+        css = APP_CSS.read_text(encoding="utf-8")
+        grid = css[css.index(".wc-run-grid {"):]
+        grid = grid[:grid.index("}")]
+        assert "repeat(12, minmax(0, 1fr))" in grid
+        paths = css[css.index(".wc-field-topology,"):]
+        paths = paths[:paths.index("}")]
+        assert "grid-column: span 4;" in paths
+        quick = css[css.index(".wc-quick-row {"):]
+        quick = quick[:quick.index("}")]
+        assert "grid-column: span 12;" in quick
+        assert ("grid-template-columns: minmax(0, 3fr) minmax(0, 3fr)\n"
+                "                         repeat(4, minmax(0, 1fr));") in quick
+        numeric = css[css.index('.wc-quick-row input[type="number"] {'):]
+        numeric = numeric[:numeric.index("}")]
+        assert "width: 100%;" in numeric
+        assert "min-width: 0;" in numeric
+        assert ".wc-pick-row" not in css
+        assert ("@media (max-width: 900px) {\n"
+                "  .wc-field-topology,\n"
+                "  .wc-field-trajectory,\n"
+                "  .wc-field-output { grid-column: span 6; }\n"
+                "  .wc-quick-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n"
+                "  .wc-field-from,\n"
+                "  .wc-field-to { grid-column: span 2; }\n"
+                "}") in css
+        assert ("@media (max-width: 640px) {\n"
+                "  .wc-quick-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n"
+                "  .wc-field-from,\n"
+                "  .wc-field-to { grid-column: span 2; }\n"
+                "}") in css
+
+    def test_attached_input_group_css(self):
+        css = APP_CSS.read_text(encoding="utf-8")
+        group = css[css.index(".wc-run-grid .run-input-row {"):]
+        group = group[:group.index("}")]
+        assert "display: flex;" in group
+        assert "gap: 0;" in group
+        assert "border: 1px solid var(--border-strong);" in group
+        assert "border-radius: 9px;" in group
+        assert "overflow: hidden;" in group
+        assert "background: var(--surface);" in group
+        focus = css[css.index(".wc-run-grid .run-input-row:focus-within {"):]
+        focus = focus[:focus.index("}")]
+        assert "border-color: var(--accent);" in focus
+        assert "box-shadow:" in focus
+        input_rule = css[css.index(".wc-run-grid .run-input-row input {"):]
+        input_rule = input_rule[:input_rule.index("}")]
+        assert "border: 0;" in input_rule
+        assert "border-radius: 0;" in input_rule
+        button_rule = css[css.index(".wc-run-grid .run-input-row button {"):]
+        button_rule = button_rule[:button_rule.index("}")]
+        assert "border-left: 1px solid var(--border-strong);" in button_rule
+        assert "border-radius: 0;" in button_rule
+        assert "white-space: nowrap;" in button_rule
+
+    def test_quick_row_groups_six_fields(self, env):
+        html = _render(env)
+        quick = html[html.index('class="wc-quick-row"'):]
+        quick = quick[:quick.index('class="wc-run-toolbar"')]
+        for element_id in ("wcFrom", "wcTo", "wcMaxWaters", "wcStart",
+                           "wcStop", "wcStride"):
+            assert 'id="%s"' % element_id in quick, element_id
+        for label in ("from selection", "to selection", "max waters",
+                      "start", "stop", "step"):
+            assert label in quick, label
+
+    def test_run_toolbar_primary_and_status(self, env):
+        html = _render(env)
+        toolbar = html[html.index('class="wc-run-toolbar"'):]
+        toolbar = toolbar[:toolbar.index("</div>")]
+        for element_id in ("wcSubmit", "wcCancel", "wcStatus"):
+            assert 'id="%s"' % element_id in toolbar, element_id
+        submit = _element(html, "button", "wcSubmit")
+        assert "btn-primary" in submit
+        cancel = _element(html, "button", "wcCancel")
+        assert "hidden" in cancel
+        assert "btn-primary" not in cancel
+        css = APP_CSS.read_text(encoding="utf-8")
+        assert ".wc-run-toolbar .run-status { margin: 0; }" in css
+        rule = css[css.index(".wc-run-toolbar {"):]
+        rule = rule[:rule.index("}")]
+        assert "align-items: center;" in rule
+
+    def test_load_h5_entry_sits_in_panel_head(self, env):
+        html = _render(env)
+        head = html[html.index('class="wc-panel-head"'):]
+        head = head[:head.index('class="wc-run-grid"')]
+        assert 'id="wcLoadH5"' in head
+        assert 'id="wcLoadStatus"' in head
+        # 不占整行：不在表单栅格里
+        grid = html[html.index('class="wc-run-grid"'):]
+        grid = grid[:grid.index('class="wc-run-toolbar"')]
+        assert 'id="wcLoadH5"' not in grid
+        css = APP_CSS.read_text(encoding="utf-8")
+        rule = css[css.index(".wc-panel-head {"):]
+        rule = rule[:rule.index("}")]
+        assert "display: flex;" in rule
+        assert "align-items: center;" in rule
+        assert "flex-wrap: wrap;" in rule
+        assert ".wc-panel-head .run-status { margin: 0; }" in css
+
+    def test_load_h5_flow(self):
+        text = WC_JS.read_text(encoding="utf-8")
+        assert 'LOAD_URL = "/api/water-chain/load"' in text
+        assert 'H5_PICK_BODY = "mode=file&kind=h5"' in text
+        load = _function_body("loadH5")
+        assert "JSON.stringify({ h5: h5 })" in load
+        assert "activeTask = task;" in load
+        assert "busy = true;" in load
+        assert "submitBtn.disabled = true;" in load
+        assert "setTaskInUrl(task);" in load
+        assert "startPoll();" in load
+        assert "busy = false;" in load
+        assert "submitBtn.disabled = false;" in load
+        choose = _function_body("chooseH5")
+        assert 'picker.open({ kind: "h5", onPick: loadH5 })' in choose
+        assert "body: H5_PICK_BODY" in choose
+        assert "loadButton.addEventListener(\"click\", chooseH5)" in text
+
+    def test_filepick_supports_h5_mode(self):
+        text = (STATIC_DIR / "filepick.js").read_text(encoding="utf-8")
+        for token in ('KIND_H5 = "h5"',
+                      'TITLE_H5 = "select water_chain.h5"',
+                      "function isH5File", 'H5_SUFFIX = ".h5"',
+                      "state.kind === KIND_DIR || state.kind === KIND_H5",
+                      "opts.kind === KIND_H5",
+                      "isH5File(file.name)"):
+            assert token in text, token
+        assert "kind=dataset" in text
+        # h5 模式不显示 "use this folder"
+        assert 'useFolderBtn.classList.toggle("hidden", !dir)' in text
+        # 结构文件模式保持原逻辑
+        assert "isStructureFile(file.name)" in text
 
     def test_conserved_waters_canonical_hint(self, env):
         html = _render(env)

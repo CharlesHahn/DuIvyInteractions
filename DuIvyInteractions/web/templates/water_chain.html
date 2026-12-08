@@ -13,69 +13,82 @@
 </div>
 
 <div class="panel">
-  <h2>inputs</h2>
-  <div class="run-grid">
-    <div class="run-field">
+  <div class="wc-panel-head">
+    <h2>inputs</h2>
+    <button class="btn btn-sm" type="button" id="wcLoadH5">load water_chain.h5</button>
+    <span id="wcLoadStatus" class="run-status" role="status"></span>
+  </div>
+  <div class="wc-run-grid">
+    <div class="run-field wc-field-topology">
       <label for="wcTopology">topology</label>
       <div class="run-input-row">
         <input type="text" id="wcTopology" value="{{ current_topology | default('') }}" placeholder="/path/to/md.tpr" autocomplete="off">
         <button class="btn btn-sm" type="button" id="wcBrowseTopology">browse…</button>
       </div>
     </div>
-    <div class="run-field">
+    <div class="run-field wc-field-trajectory">
       <label for="wcTrajectory">trajectory</label>
       <div class="run-input-row">
         <input type="text" id="wcTrajectory" value="{{ current_trajectory | default('') }}" placeholder="/path/to/md.xtc" autocomplete="off">
         <button class="btn btn-sm" type="button" id="wcBrowseTrajectory">browse…</button>
       </div>
     </div>
-    <div class="run-field">
+    <div class="run-field wc-field-output">
+      <label for="wcOutputDir">output directory (optional)</label>
+      <div class="run-input-row">
+        <input type="text" id="wcOutputDir" placeholder="blank = temporary file + download" autocomplete="off">
+        <button class="btn btn-sm" type="button" id="wcBrowseOutput">browse…</button>
+      </div>
+    </div>
+    <div class="wc-quick-row">
+    <div class="run-field wc-field-from">
       <label for="wcFrom">from selection</label>
       <div class="run-input-row">
         <input type="text" id="wcFrom" value="{{ from_selection | default('') }}" placeholder='e.g. "resid 10:20 and protein"' autocomplete="off">
-        <button class="btn btn-sm" type="button" id="wcPickFromBtn">pick 3D</button>
+        <button class="btn btn-sm" type="button" id="wcPickFromBtn">pick from 3D</button>
       </div>
     </div>
-    <div class="run-field">
+    <div class="run-field wc-field-to">
       <label for="wcTo">to selection</label>
       <div class="run-input-row">
         <input type="text" id="wcTo" value="{{ to_selection | default('') }}" placeholder='e.g. "resid 60:70 and protein"' autocomplete="off">
-        <button class="btn btn-sm" type="button" id="wcPickToBtn">pick 3D</button>
+        <button class="btn btn-sm" type="button" id="wcPickToBtn">pick to 3D</button>
       </div>
     </div>
-    <div class="run-field">
+    <div class="run-field wc-field-max-waters">
       <label for="wcMaxWaters">max waters</label>
       <div class="run-input-row">
         <input type="number" id="wcMaxWaters" value="{{ max_waters | default(8) }}" min="1" max="64" step="1">
       </div>
     </div>
-    <div class="run-field">
-      <label for="wcStart">start frame</label>
+    <div class="run-field wc-field-start">
+      <label for="wcStart">start</label>
       <div class="run-input-row">
         <input type="number" id="wcStart" value="{{ start | default(0) }}" min="0" step="1">
       </div>
     </div>
-    <div class="run-field">
-      <label for="wcStop">stop frame (exclusive)</label>
+    <div class="run-field wc-field-stop">
+      <label for="wcStop" title="stop is exclusive">stop</label>
       <div class="run-input-row">
         <input type="number" id="wcStop" value="{{ stop | default(100) }}" min="0" step="1">
       </div>
     </div>
-    <div class="run-field">
-      <label for="wcStride">stride</label>
+    <div class="run-field wc-field-stride">
+      <label for="wcStride">step</label>
       <div class="run-input-row">
         <input type="number" id="wcStride" value="{{ stride | default(1) }}" min="1" step="1">
       </div>
     </div>
+    </div>
   </div>
   <p class="hint">from/to take MDAnalysis selection strings (same syntax as <code>dii --select</code>).</p>
   <p class="hint">runs in background; progress below.</p>
-  <div class="run-actions">
-    <button class="btn btn-sm" type="button" id="wcSubmit">run water chain</button>
-    <button class="btn btn-sm" type="button" id="wcCancel" hidden>cancel</button>
+  <div class="wc-run-toolbar">
+    <button class="btn btn-primary" type="button" id="wcSubmit">run water chain</button>
+    <button class="btn" type="button" id="wcCancel" hidden>cancel</button>
     <span id="wcStatus" class="run-status" role="status"></span>
   </div>
-  <div class="wc-progress">
+  <div class="wc-progress hidden" id="wcProgressWrap">
     <progress id="wcProgress" max="100" value="0"></progress>
     <span id="wcProgressText" class="wc-progress-text">0 / ? frames</span>
   </div>
@@ -94,6 +107,7 @@
     <h2>waters per frame</h2>
     <div id="wcChart" class="chart"></div>
     <p><a class="btn btn-sm hidden" id="wcDownload" href="#" download>download water_chain.h5</a></p>
+    <p id="wcOutputPath" class="hint"></p>
   </div>
   <div class="panel">
     <h2>conserved waters</h2>

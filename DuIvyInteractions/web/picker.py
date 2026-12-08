@@ -15,6 +15,7 @@ FILE_TYPES = {
          "*.parm7 *.mol2"),
         ("All files", "*"),
     ],
+    "h5": [("HDF5", "*.h5"), ("All files", "*")],
 }
 
 # 子进程脚本：选择目录；取消时 stdout 为空串

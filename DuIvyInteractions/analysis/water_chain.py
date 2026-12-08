@@ -78,6 +78,15 @@ class WaterChainSummary:
 
 
 @dataclass(frozen=True)
+class WaterChainParticipation:
+    """canonical path 上的水残基参与统计。"""
+    residue_id: int
+    frames: int
+    fraction: float
+    max_run: int
+
+
+@dataclass(frozen=True)
 class WaterChainResult:
     """一次水链计算的完整结果。"""
     query: WaterChainQuery
@@ -86,6 +95,7 @@ class WaterChainResult:
     created_at: str = ""
     dii_version: str = ""
     run: Optional[Any] = None
+    participation: Tuple[WaterChainParticipation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -176,8 +186,39 @@ def analyze_water_chain(universe: Any, from_selection: str, to_selection: str,
             hbond_distance, hbond_angle, endpoint_mode, contact_distance))
         if progress is not None:
             progress(done, total)
-    return WaterChainResult(query=query, frames=tuple(results),
-                            summary=_summarize(results, max_waters))
+    return WaterChainResult(
+        query=query, frames=tuple(results),
+        summary=_summarize(results, max_waters),
+        participation=participation_from_frames(results))
+
+
+def participation_from_frames(
+        frames: Sequence[WaterChainFrame]
+        ) -> Tuple[WaterChainParticipation, ...]:
+    """从结果帧 canonical path 统计参与帧数、频率与最大连续帧数。"""
+    total = len(frames)
+    positions: Dict[int, List[int]] = {}
+    for frame_index, frame in enumerate(frames):
+        for residue_id in {int(value) for value in frame.path}:
+            positions.setdefault(residue_id, []).append(frame_index)
+    rows = [
+        WaterChainParticipation(
+            residue_id=residue_id, frames=len(indices),
+            fraction=len(indices) / total if total else 0.0,
+            max_run=_max_consecutive(indices))
+        for residue_id, indices in positions.items()]
+    rows.sort(key=lambda row: (-row.frames, row.residue_id))
+    return tuple(rows)
+
+
+def _max_consecutive(indices: Sequence[int]) -> int:
+    if not indices:
+        return 0
+    best = current = 1
+    for previous, current_index in zip(indices, indices[1:]):
+        current = current + 1 if current_index == previous + 1 else 1
+        best = max(best, current)
+    return best
 
 
 def _validate_params(max_waters: int, hbond_distance: float,

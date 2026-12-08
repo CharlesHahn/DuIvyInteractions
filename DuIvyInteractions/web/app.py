@@ -41,7 +41,7 @@ from ..analysis.water_chain import (
 from ..core.constants import RUN_LOG_FILENAME
 from ..core.datas import Interaction
 from ..io.h5 import RunMeta, RunRecord, load_run_meta
-from ..io.water_chain import save_water_chain
+from ..io.water_chain import load_water_chain, save_water_chain
 from ..visualizers import (
     add_recent, aggregate_table, cell_values, export_table, fig_pair,
     frame_activity, frame_view, get_exporter, hotspot_segments,
@@ -664,6 +664,21 @@ def _register_water_chain_api(app: FastAPI, state: Dict[str, Any],
             return _water_chain_error("preview not found", 404)
         return _water_chain_preview_response(request, text)
 
+    @app.post("/api/water-chain/load", response_model=None)
+    async def load_water_chain_task(request: Request) -> Response:
+        body = await request.body()
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _water_chain_error("invalid JSON body", 400)
+        if not isinstance(payload, dict):
+            return _water_chain_error("JSON body must be an object", 400)
+        h5_path = payload.get("h5")
+        if not isinstance(h5_path, str) or not h5_path.strip():
+            return _water_chain_error("h5 must be a non-empty string", 400)
+        return await run_in_threadpool(
+            _water_chain_load_task, state, root, h5_path.strip())
+
     @app.post("/api/water-chain/cancel/{task_id}", response_model=None)
     def cancel_water_chain(task_id: str) -> Response:
         return _water_chain_cancel(state, task_id)
@@ -721,27 +736,22 @@ def _water_chain_selectors(universe: Any,
     return selectors
 
 
-def _water_chain_participation(universe: Any,
-                               frames: Sequence[Any]) -> List[Dict[str, Any]]:
-    """canonical path 水残基的参与帧数、频率与最大连续帧数。"""
-    total = len(frames)
-    positions: Dict[int, List[int]] = {}
-    for frame_index, frame in enumerate(frames):
-        for residue_id in set(int(value) for value in frame.path):
-            positions.setdefault(residue_id, []).append(frame_index)
+def _water_chain_participation_payload(universe: Any,
+                                       rows: Sequence[Any]
+                                       ) -> List[Dict[str, Any]]:
+    """h5 participation → 带 selector/label 的 Web payload。"""
     chains = cached_chains(universe)
-    rows = []
-    for residue_id, indices in positions.items():
-        selector = _water_chain_selector(universe, residue_id, chains)
-        rows.append({
-            "residue_id": residue_id,
-            "selector": selector or f"resi {residue_id}",
-            "label": _water_chain_residue_label(universe, residue_id),
-            "frames": len(indices),
-            "fraction": len(indices) / total if total else 0.0,
-            "max_run": _max_consecutive(indices)})
-    rows.sort(key=lambda row: (-row["frames"], row["residue_id"]))
-    return rows
+    payload = []
+    for row in rows:
+        selector = _water_chain_selector(universe, row.residue_id, chains)
+        payload.append({
+            "residue_id": int(row.residue_id),
+            "selector": selector or f"resi {row.residue_id}",
+            "label": _water_chain_residue_label(universe, row.residue_id),
+            "frames": int(row.frames),
+            "fraction": float(row.fraction),
+            "max_run": int(row.max_run)})
+    return payload
 
 
 def _water_chain_residue_label(universe: Any, residue_id: int) -> str:
@@ -753,14 +763,73 @@ def _water_chain_residue_label(universe: Any, residue_id: int) -> str:
         return f"residue {residue_id}"
 
 
-def _max_consecutive(indices: Sequence[int]) -> int:
-    if not indices:
-        return 0
-    best = current = 1
-    for previous, current_index in zip(indices, indices[1:]):
-        current = current + 1 if current_index == previous + 1 else 1
-        best = max(best, current)
-    return best
+def _water_chain_payload(universe: Any, saved: Any, path: str,
+                         download: str) -> Dict[str, Any]:
+    return {
+        "query": asdict(saved.query),
+        "summary": _water_chain_summary(saved.summary),
+        "frames": [_water_chain_frame(frame) for frame in saved.frames],
+        "from_selectors": _water_chain_selectors(
+            universe, saved.query.from_residue_ids),
+        "to_selectors": _water_chain_selectors(
+            universe, saved.query.to_residue_ids),
+        "frame_paths": {
+            str(frame.frame): _water_chain_selectors(universe, frame.path)
+            for frame in saved.frames},
+        "water_participation": _water_chain_participation_payload(
+            universe, saved.participation),
+        "output_path": os.path.abspath(path),
+        "download": download}
+
+
+def _water_chain_load_task(state: Dict[str, Any], root: str,
+                           h5_path: str) -> Response:
+    try:
+        path = _water_chain_preview_path(root, h5_path, "h5")
+        saved = load_water_chain(str(path))
+        record = saved.run
+        if record is None:
+            raise _WaterChainInputError("no run metadata in h5", 400)
+        top_path, traj_path = _water_chain_record_paths(root, record)
+        universe = _open_water_chain_result_universe(
+            str(top_path), str(traj_path))
+        task_id = _water_chain_create_task(state)
+        token = _water_chain_remember(state, str(path))
+        download = f"/download/water-chain/{token}"
+        payload = _water_chain_payload(universe, saved, str(path), download)
+        count = len(saved.frames)
+        _water_chain_update_task(
+            state, task_id, state="done", error=None, download=download,
+            payload=payload, topology=str(top_path),
+            trajectory=str(traj_path), output_dir=str(path.parent),
+            done=count, total=count, current_frame=max(count - 1, 0))
+    except _WaterChainInputError as error:
+        return _water_chain_error(str(error), error.status)
+    except (ValueError, OSError, RuntimeError) as error:
+        return _water_chain_error(f"water-chain load failed: {error}", 400)
+    except Exception as error:
+        return _water_chain_error(f"water-chain load failed: {error}", 400)
+    return JSONResponse({"ok": True, "task": task_id, "state": "done"})
+
+
+def _water_chain_record_paths(root: str, record: Any) -> Tuple[Path, Path]:
+    meta = record.meta
+    paths = []
+    for label, value in (("topology", meta.topology),
+                         ("trajectory", meta.trajectory)):
+        if not str(value).strip():
+            raise _WaterChainInputError(f"no {label} in run metadata", 400)
+        try:
+            path = confine(root, str(value))
+        except ValueError as error:
+            raise _WaterChainInputError(str(error), 400) from None
+        if not path.is_file():
+            raise _WaterChainInputError(f"{label} not found: {path}", 400)
+        if not os.access(path, os.R_OK):
+            raise _WaterChainInputError(
+                f"{label} is not readable: {path}", 400)
+        paths.append(path)
+    return paths[0], paths[1]
 
 
 def _water_chain_done_task(state: Dict[str, Any],
@@ -891,13 +960,17 @@ def _water_chain_submit(payload: Dict[str, Any], state: Dict[str, Any],
     try:
         params = _water_chain_params(payload)
         top_path, traj_path = _water_chain_paths(root, params)
+        output_path = _water_chain_output_path(
+            root, params["output_dir"], top_path)
     except _WaterChainInputError as error:
         return _water_chain_error(str(error), error.status)
     except Exception as error:
         return _water_chain_error(f"water-chain failed: {error}", 400)
     task_id = _water_chain_create_task(state)
     _water_chain_update_task(
-        state, task_id, topology=str(top_path), trajectory=str(traj_path))
+        state, task_id, topology=str(top_path), trajectory=str(traj_path),
+        output_dir=str(output_path.parent) if output_path else None)
+    params["output_path"] = str(output_path) if output_path else None
     thread = threading.Thread(
         target=_water_chain_worker,
         args=(task_id, params, top_path, traj_path, state),
@@ -936,34 +1009,22 @@ def _water_chain_worker(task_id: str, params: Dict[str, Any],
             max_waters=params["max_waters"], start=params["start"],
             stop=params["stop"], stride=params["stride"],
             endpoint_mode=WATER_CHAIN_ENDPOINT_MODE, progress=report)
-        count = len(result.frames)
-        if count:
-            _water_chain_update_task(
-                state, task_id, done=count, total=count,
-                current_frame=count - 1)
         if _water_chain_cancelled(state, task_id):
             raise _WaterChainCancelled()
         path = _write_water_chain_h5(result, top_path, traj_path, params)
         if _water_chain_cancelled(state, task_id):
             raise _WaterChainCancelled()
-        if _water_chain_cancelled(state, task_id):
-            raise _WaterChainCancelled()
+        saved = load_water_chain(path)
+        count = len(saved.frames)
+        if count:
+            _water_chain_update_task(
+                state, task_id, done=count, total=count,
+                current_frame=count - 1)
         token = _water_chain_remember(state, path)
         download = f"/download/water-chain/{token}"
-        payload = {
-            "query": asdict(result.query),
-            "summary": _water_chain_summary(result.summary),
-            "frames": [_water_chain_frame(frame) for frame in result.frames],
-            "from_selectors": _water_chain_selectors(
-                universe, result.query.from_residue_ids),
-            "to_selectors": _water_chain_selectors(
-                universe, result.query.to_residue_ids),
-            "frame_paths": {
-                str(frame.frame): _water_chain_selectors(universe, frame.path)
-                for frame in result.frames},
-            "water_participation": _water_chain_participation(
-                universe, result.frames),
-            "download": download}
+        payload = _water_chain_payload(universe, saved, path, download)
+        _water_chain_update_task(
+            state, task_id, output_dir=str(Path(path).parent))
         if _water_chain_cancelled(state, task_id):
             raise _WaterChainCancelled()
         _water_chain_update_task(
@@ -1019,7 +1080,8 @@ def _water_chain_params(payload: Dict[str, Any]) -> Dict[str, Any]:
         "max_waters": _water_chain_integer(payload, "max_waters", 8),
         "start": _water_chain_integer(payload, "start", 0),
         "stop": _water_chain_integer(payload, "stop"),
-        "stride": _water_chain_integer(payload, "stride", 1)}
+        "stride": _water_chain_integer(payload, "stride", 1),
+        "output_dir": _water_chain_output_dir(payload)}
     _water_chain_frame_range(params)
     if params["max_waters"] < 0 or params["max_waters"] > MAX_WATERS_ALLOWED:
         raise _WaterChainInputError(
@@ -1050,6 +1112,37 @@ def _water_chain_frame_range(params: Dict[str, Any]) -> None:
             422)
 
 
+def _water_chain_output_dir(payload: Dict[str, Any]) -> str:
+    value = payload.get("output_dir", "")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise _WaterChainInputError("output_dir must be a string", 400)
+    return value.strip()
+
+
+def _water_chain_output_path(root: str, output_dir: str,
+                             topology: Path) -> Optional[Path]:
+    if not output_dir:
+        return None
+    try:
+        directory = confine(root, output_dir)
+    except ValueError as error:
+        raise _WaterChainInputError(str(error), 400) from None
+    if directory.exists() and not directory.is_dir():
+        raise _WaterChainInputError(
+            f"output_dir is not a directory: {directory}", 400)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise _WaterChainInputError(
+            f"cannot create output_dir: {error}", 400) from None
+    if not directory.is_dir():
+        raise _WaterChainInputError(
+            f"output_dir is not a directory: {directory}", 400)
+    return directory / "water_chain.h5"
+
+
 def _water_chain_paths(root: str, params: Dict[str, Any]
                        ) -> Tuple[Path, Path]:
     try:
@@ -1068,8 +1161,12 @@ def _water_chain_paths(root: str, params: Dict[str, Any]
 
 def _write_water_chain_h5(result: Any, top_path: Path, traj_path: Path,
                           params: Dict[str, Any]) -> str:
-    fd, path = tempfile.mkstemp(prefix="dii-water-chain-", suffix=".h5")
-    os.close(fd)
+    configured = params.get("output_path")
+    if configured:
+        path = str(configured)
+    else:
+        directory = tempfile.mkdtemp(prefix="dii-water-chain-")
+        path = os.path.join(directory, "water_chain.h5")
     run = RunMeta(
         topology=str(top_path), trajectory=str(traj_path), output=path,
         ff="", strategy="water_chain",
@@ -1130,8 +1227,9 @@ def _water_chain_create_task(state: Dict[str, Any]) -> str:
         tasks[task_id] = {
             "id": task_id, "state": "running", "done": 0, "total": 0,
             "current_frame": 0, "download": None, "error": None,
-            "topology": None, "trajectory": None, "payload": None,
-            "cancel_requested": False, "cancel_event": threading.Event()}
+            "topology": None, "trajectory": None, "output_dir": None,
+            "payload": None, "cancel_requested": False,
+            "cancel_event": threading.Event()}
         _water_chain_trim_tasks(tasks)
         return task_id
 

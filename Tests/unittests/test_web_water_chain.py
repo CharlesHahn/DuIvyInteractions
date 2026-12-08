@@ -1,17 +1,27 @@
 # -*- coding: utf-8 -*-
 """水链 Web 后端：页面 context、参数校验、JSON API、h5 下载。"""
 
+import dataclasses
+import re
+import tempfile
+
+import h5py
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from DuIvyInteractions.analysis.water_chain import (
-    WaterChainFrame, WaterChainQuery, WaterChainResult, WaterChainSummary)
+    WaterChainFrame, WaterChainParticipation, WaterChainQuery,
+    WaterChainResult, WaterChainSummary, participation_from_frames)
 from DuIvyInteractions.web import app as web_app
+from DuIvyInteractions.web import picker
+from DuIvyInteractions.io.h5 import RunMeta, load_run_meta
+from DuIvyInteractions.io.water_chain import save_water_chain
 
 
 def _result():
@@ -132,6 +142,11 @@ def test_post_water_chain_success_and_download(tmp_path, monkeypatch):
          "label": "SOL12", "frames": 1, "fraction": 1.0, "max_run": 1}]
     assert data["download"].startswith("/download/water-chain/")
     assert data["error"] is None
+    output = Path(data["output_path"])
+    assert output.exists()
+    assert output.name == "water_chain.h5"
+    assert output.parent.parent == Path(tempfile.gettempdir())
+    assert output.parent.name.startswith("dii-water-chain-")
     assert seen["max_waters"] == 8 and seen["start"] == 0
     assert seen["endpoint_mode"] == "hbond"
     assert data["query"]["endpoint_mode"] == "hbond"
@@ -387,7 +402,8 @@ def test_water_participation_frames_fraction_and_max_run(monkeypatch):
     universe = _FakeUniverse()
     monkeypatch.setattr(web_app, "cached_chains",
                         lambda value: {index: "A" for index in range(12)})
-    rows = web_app._water_chain_participation(universe, frames)
+    rows = web_app._water_chain_participation_payload(
+        universe, participation_from_frames(frames))
     assert [row["residue_id"] for row in rows] == [10, 11, 12]
     assert rows[0] == {
         "residue_id": 10, "selector": "chain A and resi 11",
@@ -451,7 +467,8 @@ def test_water_participation_label_uses_actual_resname(monkeypatch):
     frames = (WaterChainFrame(0, 0.0, 1, True, 1, (10,), 1.9, 150.0),)
     monkeypatch.setattr(web_app, "cached_chains",
                         lambda value: {index: "W" for index in range(12)})
-    rows = web_app._water_chain_participation(universe, frames)
+    rows = web_app._water_chain_participation_payload(
+        universe, participation_from_frames(frames))
     assert rows == [{
         "residue_id": 10, "selector": "chain W and resi 31195",
         "label": "HOH31195", "frames": 1, "fraction": 1.0,
@@ -479,3 +496,250 @@ def test_hbond_endpoint_mode_differs_from_contact():
         universe, "resid 1", "resid 2", endpoint_mode="hbond")
     assert contact.frames[0].n_waters == 1
     assert hbond.frames[0].n_waters == -1
+
+
+def test_worker_payload_uses_loaded_h5_result(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    loaded = dataclasses.replace(
+        _result(),
+        participation=(WaterChainParticipation(99, 1, 1.0, 1),))
+
+    def fake_analyze(universe, from_selection, to_selection, **kwargs):
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
+    monkeypatch.setattr(web_app, "load_water_chain", lambda path: loaded)
+    task = client.post("/api/water-chain", json=_payload(root)).json()["task"]
+    data = _wait_task(client, task)
+    assert data["state"] == "done"
+    assert data["water_participation"][0]["residue_id"] == 99
+
+
+def test_output_dir_creates_file_named_from_topology(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    output_dir = root / "results" / "nested"
+    assert not output_dir.exists()
+
+    def fake_analyze(universe, from_selection, to_selection, **kwargs):
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
+    task = client.post("/api/water-chain", json=_payload(
+        root, output_dir=str(output_dir))).json()["task"]
+    data = _wait_task(client, task)
+    assert data["state"] == "done"
+    path = Path(data["output_path"])
+    assert path.parent == output_dir
+    assert path.exists()
+    assert path.name == "water_chain.h5"
+    saved = web_app.load_water_chain(str(path))
+    assert saved.summary.n_frames == 1
+
+
+def test_output_dir_must_be_inside_root_and_directory(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    outside = client.post("/api/water-chain", json=_payload(
+        root, output_dir=str(tmp_path / "outside")))
+    assert outside.status_code == 400
+    blocker = root / "blocked"
+    blocker.write_text("not a directory", encoding="utf-8")
+    not_dir = client.post("/api/water-chain", json=_payload(
+        root, output_dir=str(blocker)))
+    assert not_dir.status_code == 400
+
+
+def test_output_file_name_is_fixed_and_overwrites(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    output_dir = root / "results"
+    output_dir.mkdir()
+    existing = output_dir / "water_chain.h5"
+    existing.write_text("old content", encoding="utf-8")
+
+    def fake_analyze(universe, from_selection, to_selection, **kwargs):
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
+    task = client.post("/api/water-chain", json=_payload(
+        root, output_dir=str(output_dir))).json()["task"]
+    data = _wait_task(client, task)
+    assert data["state"] == "done"
+    assert Path(data["output_path"]) == existing
+    assert web_app.load_water_chain(str(existing)).summary.n_frames == 1
+    assert existing.read_bytes()[:8] == b"\x89HDF\r\n\x1a\n"
+
+    assert web_app._water_chain_output_path(
+        str(root), str(output_dir), root / "md.tpr") == existing
+
+
+def test_worker_payload_uses_loaded_h5_result(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    loaded = dataclasses.replace(
+        _result(),
+        participation=(WaterChainParticipation(99, 1, 1.0, 1),))
+
+    def fake_analyze(universe, from_selection, to_selection, **kwargs):
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
+    monkeypatch.setattr(web_app, "load_water_chain", lambda path: loaded)
+    task = client.post("/api/water-chain", json=_payload(root)).json()["task"]
+    data = _wait_task(client, task)
+    assert data["state"] == "done"
+    assert data["water_participation"][0]["residue_id"] == 99
+
+
+def test_output_dir_creates_file_named_from_topology(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    output_dir = root / "results" / "nested"
+    assert not output_dir.exists()
+
+    def fake_analyze(universe, from_selection, to_selection, **kwargs):
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
+    task = client.post("/api/water-chain", json=_payload(
+        root, output_dir=str(output_dir))).json()["task"]
+    data = _wait_task(client, task)
+    assert data["state"] == "done"
+    path = Path(data["output_path"])
+    assert path.parent == output_dir
+    assert path.exists()
+    assert path.name == "water_chain.h5"
+    saved = web_app.load_water_chain(str(path))
+    assert saved.summary.n_frames == 1
+
+
+def test_output_dir_must_be_inside_root_and_directory(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    outside = client.post("/api/water-chain", json=_payload(
+        root, output_dir=str(tmp_path / "outside")))
+    assert outside.status_code == 400
+    blocker = root / "blocked"
+    blocker.write_text("not a directory", encoding="utf-8")
+    not_dir = client.post("/api/water-chain", json=_payload(
+        root, output_dir=str(blocker)))
+    assert not_dir.status_code == 400
+
+
+def test_h5_has_run_meta_after_compute(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+
+    def fake_analyze(universe, from_selection, to_selection, **kwargs):
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fake_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
+    task = client.post("/api/water-chain", json=_payload(root)).json()["task"]
+    data = _wait_task(client, task)
+    record = load_run_meta(data["output_path"])
+    assert record is not None
+    meta = record.meta
+    assert meta.topology == str(root / "md.tpr")
+    assert meta.trajectory == str(root / "md.xtc")
+    assert meta.output == data["output_path"]
+    assert meta.created_at and meta.dii_version
+    assert meta.cwd and meta.argv
+    assert meta.select == ("resid 1", "resid 2")
+
+
+def _written_h5(root, path, with_run=True):
+    run = None
+    if with_run:
+        run = RunMeta(
+            topology=str(root / "md.tpr"), trajectory=str(root / "md.xtc"),
+            output=str(path), ff="", strategy="water_chain",
+            select=("resid 1", "resid 2"), argv=("dii", "water-chain"),
+            cwd=str(root), created_at="2026-01-01T00:00:00+00:00",
+            dii_version="0.2.0")
+    save_water_chain(_result(), str(path), run=run)
+
+
+def test_load_h5_creates_done_task_without_recompute(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    h5_path = root / "water_chain.h5"
+    _written_h5(root, h5_path)
+    monkeypatch.setattr(web_app, "_open_water_chain_result_universe",
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
+    response = client.post("/api/water-chain/load",
+                           json={"h5": str(h5_path)})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True and body["state"] == "done"
+    status = client.get(
+        f"/api/water-chain/status/{body['task']}").json()
+    assert status["state"] == "done"
+    assert status["output_path"] == str(h5_path)
+    assert status["summary"]["n_frames"] == 1
+    assert status["download"].startswith("/download/water-chain/")
+    assert client.get(status["download"]).status_code == 200
+    assert client.get(
+        f"/api/water-chain/result/{body['task']}/trajectory").status_code == 200
+
+
+def test_load_h5_errors_are_400(tmp_path):
+    client, root = _client(tmp_path)
+    outside = client.post("/api/water-chain/load",
+                          json={"h5": "/etc/passwd"})
+    assert outside.status_code == 400
+    no_run = root / "no_run.h5"
+    _written_h5(root, no_run, with_run=False)
+    missing_run = client.post("/api/water-chain/load",
+                              json={"h5": str(no_run)})
+    assert missing_run.status_code == 400
+    assert "run metadata" in missing_run.json()["error"]
+    bad_kind = root / "bad.h5"
+    with h5py.File(bad_kind, "w") as handle:
+        handle.attrs["format_version"] = "1.0"
+        handle.attrs["kind"] = "interactions"
+    bad = client.post("/api/water-chain/load",
+                      json={"h5": str(bad_kind)})
+    assert bad.status_code == 400
+
+
+def test_load_h5_missing_run_files_is_400(tmp_path):
+    client, root = _client(tmp_path)
+    h5_path = root / "water_chain.h5"
+    missing_top = root / "missing.tpr"
+    run = RunMeta(
+        topology=str(missing_top), trajectory=str(root / "md.xtc"),
+        output=str(h5_path), ff="", strategy="water_chain",
+        select=("resid 1", "resid 2"), argv=("dii", "water-chain"),
+        cwd=str(root), created_at="2026-01-01T00:00:00+00:00",
+        dii_version="0.2.0")
+    save_water_chain(_result(), str(h5_path), run=run)
+    response = client.post("/api/water-chain/load",
+                           json={"h5": str(h5_path)})
+    assert response.status_code == 400
+    assert "topology" in response.json()["error"]
+
+
+def test_picker_supports_h5_file_kind():
+    assert picker.FILE_TYPES["h5"] == [
+        ("HDF5", "*.h5"), ("All files", "*")]
+    script = picker._file_script("h5")
+    assert "HDF5" in script and "*.h5" in script

@@ -10,7 +10,9 @@ import numpy as np
 import pytest
 
 from DuIvyInteractions.analysis.water_chain import (
-    WaterChainError, analyze_water_chain)
+    WaterChainError, WaterChainFrame, WaterChainParticipation,
+    analyze_water_chain,
+    participation_from_frames)
 from DuIvyInteractions.io.h5 import RunMeta
 from DuIvyInteractions.io.water_chain import (
     load_water_chain, save_water_chain)
@@ -298,7 +300,10 @@ def test_cli_provenance_keeps_ff_empty(monkeypatch, tmp_path):
     captured = {}
     monkeypatch.setattr("MDAnalysis.Universe", lambda tpr, xtc: universe)
     monkeypatch.setattr(io_wc, "save_water_chain",
-                        lambda result, path, run=None: captured.update(run=run))
+                        lambda result, path, run=None: captured.update(
+                            run=run, result=result))
+    monkeypatch.setattr(io_wc, "load_water_chain",
+                        lambda path: captured["result"])
     args = SimpleNamespace(
         tpr="t.tpr", xtc="t.xtc", output=str(tmp_path / "wc.h5"),
         from_sel="resid 1", to_sel="resid 2", max_waters=8,
@@ -456,3 +461,31 @@ def test_vectorized_topology_matches_node_reference():
                  "hydrogen_owners", "residue_ids", "hydrogen_offsets"):
         assert np.array_equal(getattr(reference, name),
                               getattr(vectorized, name))
+
+
+def test_participation_from_frames_sorts_and_counts_runs():
+    frames = (
+        WaterChainFrame(0, 0.0, 2, True, 1, (10, 11), 1.9, 150.0),
+        WaterChainFrame(1, 1.0, 2, True, 1, (10, 12), 1.9, 150.0),
+        WaterChainFrame(2, 2.0, 2, True, 1, (10, 11), 1.9, 150.0))
+    rows = participation_from_frames(frames)
+    assert rows == (
+        WaterChainParticipation(10, 3, 1.0, 3),
+        WaterChainParticipation(11, 2, 2 / 3, 1),
+        WaterChainParticipation(12, 1, 1 / 3, 1))
+
+
+def test_h5_round_trip_participation_and_old_fallback(tmp_path):
+    result = _analyze(_chain(3), [-3.0, 0.0, 0.0], [9.0, 0.0, 0.0])
+    assert result.participation
+    path = tmp_path / "participation.h5"
+    save_water_chain(result, str(path))
+    loaded = load_water_chain(str(path))
+    assert loaded.participation == result.participation
+    with h5py.File(path, "a") as handle:
+        assert "participation" in handle
+        assert set(handle["participation"]) == {
+            "residue_id", "frames", "fraction", "max_run"}
+        del handle["participation"]
+    fallback = load_water_chain(str(path))
+    assert fallback.participation == result.participation

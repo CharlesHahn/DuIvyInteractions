@@ -105,7 +105,7 @@ def _run_water_chain(args) -> None:
     """执行 water-chain 子命令并打印一行摘要。"""
     from .analysis.water_chain import analyze_water_chain
     from .io.h5 import RunMeta
-    from .io.water_chain import save_water_chain
+    from .io.water_chain import load_water_chain, save_water_chain
     import MDAnalysis as mda
 
     try:
@@ -125,12 +125,16 @@ def _run_water_chain(args) -> None:
             created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
             dii_version=__version__)
         save_water_chain(result, output, run=run)
+        saved = load_water_chain(output)
     except Exception as error:
         raise SystemExit(f"error: {error}") from None
-    summary = result.summary
+    summary = saved.summary
     print(f"water-chain: {summary.n_frames} frames, "
           f"occupancy {summary.occupancy:.3f}, "
           f"mean n_waters {summary.mean_n_waters:.2f} -> {output}")
+    for row in saved.participation[:5]:
+        print(f"  water {row.residue_id}: frames={row.frames} "
+              f"fraction={row.fraction:.3f} max_run={row.max_run}")
 
 
 def _run_export(args) -> None:
