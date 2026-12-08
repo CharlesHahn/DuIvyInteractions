@@ -5,19 +5,19 @@
 {% block main %}
 <div class="breadcrumb"><a href="/">overview</a> / <span>water chain</span></div>
 
-<div class="section-head">
+<div class="section-head wc-page-head">
   <div>
     <h1>water chain</h1>
     <p class="muted">counts waters bridging the from/to selections per frame; inputs are read by path on the server.</p>
   </div>
-</div>
-
-<div class="panel">
-  <div class="wc-panel-head">
-    <h2>inputs</h2>
+  <div class="section-head-actions">
     <button class="btn btn-sm" type="button" id="wcLoadH5">load water_chain.h5</button>
     <span id="wcLoadStatus" class="run-status" role="status"></span>
   </div>
+</div>
+
+<div class="panel">
+  <h2>inputs</h2>
   <div class="wc-run-grid">
     <div class="run-field wc-field-topology">
       <label for="wcTopology">topology</label>

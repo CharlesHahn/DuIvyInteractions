@@ -1306,16 +1306,15 @@ tr.clickable { cursor: pointer; }
   min-width: 0;
 }
 
-/* inputs 标题旁的 load 入口：按钮/状态不占整行 */
-.wc-panel-head {
+/* 页面级 load 入口：section head 右侧，不挤压 h1 */
+.section-head-actions {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  margin: 0 0 8px;
+  justify-content: flex-end;
 }
-.wc-panel-head h2 { margin: 0; }
-.wc-panel-head .run-status { margin: 0; }
+.section-head-actions .run-status { margin: 0; }
 
 /* attached input group：input 与右侧按钮共用一个外框，focus 不出现双框 */
 .wc-run-grid .run-input-row {
@@ -1368,6 +1367,8 @@ tr.clickable { cursor: pointer; }
   .wc-field-to { grid-column: span 2; }
 }
 @media (max-width: 640px) {
+  .wc-page-head { flex-wrap: wrap; }
+  .wc-page-head .section-head-actions { justify-content: flex-start; }
   .wc-quick-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wc-field-from,
   .wc-field-to { grid-column: span 2; }

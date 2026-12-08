@@ -445,6 +445,8 @@ class TestWaterChainPicker:
                 "  .wc-field-to { grid-column: span 2; }\n"
                 "}") in css
         assert ("@media (max-width: 640px) {\n"
+                "  .wc-page-head { flex-wrap: wrap; }\n"
+                "  .wc-page-head .section-head-actions { justify-content: flex-start; }\n"
                 "  .wc-quick-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n"
                 "  .wc-field-from,\n"
                 "  .wc-field-to { grid-column: span 2; }\n"
@@ -502,23 +504,29 @@ class TestWaterChainPicker:
         rule = rule[:rule.index("}")]
         assert "align-items: center;" in rule
 
-    def test_load_h5_entry_sits_in_panel_head(self, env):
+    def test_load_h5_entry_sits_in_page_head(self, env):
         html = _render(env)
-        head = html[html.index('class="wc-panel-head"'):]
-        head = head[:head.index('class="wc-run-grid"')]
+        head = html[html.index('class="section-head'):]
+        head = head[:head.index('class="panel"')]
+        assert 'class="section-head-actions"' in head
         assert 'id="wcLoadH5"' in head
         assert 'id="wcLoadStatus"' in head
-        # 不占整行：不在表单栅格里
-        grid = html[html.index('class="wc-run-grid"'):]
-        grid = grid[:grid.index('class="wc-run-toolbar"')]
-        assert 'id="wcLoadH5"' not in grid
+        # 不再塞进 inputs 表单/标题
+        assert "wc-panel-head" not in html
+        assert '<h2>inputs</h2>' in html
+        panel = html[html.index('class="panel"'):html.index('id="wcResult"')]
+        assert 'id="wcLoadH5"' not in panel
+        assert 'id="wcLoadStatus"' not in panel
         css = APP_CSS.read_text(encoding="utf-8")
-        rule = css[css.index(".wc-panel-head {"):]
+        rule = css[css.index(".section-head-actions {"):]
         rule = rule[:rule.index("}")]
         assert "display: flex;" in rule
         assert "align-items: center;" in rule
+        assert "gap: 10px;" in rule
         assert "flex-wrap: wrap;" in rule
-        assert ".wc-panel-head .run-status { margin: 0; }" in css
+        assert "justify-content: flex-end;" in rule
+        assert ".section-head-actions .run-status { margin: 0; }" in css
+        assert ".wc-page-head { flex-wrap: wrap; }" in css
 
     def test_load_h5_flow(self):
         text = WC_JS.read_text(encoding="utf-8")
