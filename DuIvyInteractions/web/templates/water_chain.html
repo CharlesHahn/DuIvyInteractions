@@ -72,6 +72,7 @@
   <p class="hint">runs in background; progress below.</p>
   <div class="run-actions">
     <button class="btn btn-sm" type="button" id="wcSubmit">run water chain</button>
+    <button class="btn btn-sm" type="button" id="wcCancel" hidden>cancel</button>
     <span id="wcStatus" class="run-status" role="status"></span>
   </div>
   <div class="wc-progress">
@@ -94,6 +95,11 @@
     <div id="wcChart" class="chart"></div>
     <p><a class="btn btn-sm hidden" id="wcDownload" href="#" download>download water_chain.h5</a></p>
   </div>
+  <div class="panel">
+    <h2>conserved waters</h2>
+    <p class="hint">counts use the canonical shortest path; when multiple shortest paths exist, only that canonical path is counted.</p>
+    <div id="wcWaterStats" class="table-wrap short"></div>
+  </div>
 </div>
 
 <div id="wcResult3D" class="panel hidden">
@@ -101,6 +107,12 @@
   <p class="hint">use Mol* trajectory controls to change frame; waters are the shortest path for that frame.</p>
   <div id="wcResult3DStatus" class="run-status" role="status"></div>
   <div id="wcResult3DViewer" class="wc-result-viewer"></div>
+  <div id="wcChainExistence" class="bars structure-existence" role="slider" tabindex="0"
+       aria-valuemin="0" aria-label="water chain frames"></div>
+  <div class="pt-legend wc-chain-legend">
+    <span class="pt-legend-item"><span class="pt-dot" style="background:#3c5488"></span>water chain</span>
+    <span class="pt-legend-item"><span class="pt-dot" style="background:var(--border)"></span>no path</span>
+  </div>
 </div>
 
 <div id="wcPickModal" class="wc-pick-modal hidden">

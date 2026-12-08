@@ -139,6 +139,7 @@ WATER_CHAIN_DOWNLOAD_NAME = "water_chain.h5"
 WATER_CHAIN_PREVIEW_LIMIT = 2
 WATER_CHAIN_PREVIEW_MEDIA_TYPE = "chemical/x-mmcif"
 WATER_CHAIN_CIF_LIMIT = 2
+WATER_CHAIN_ENDPOINT_MODE = "hbond"
 _VIEW_CACHE_LOCK = threading.Lock()
 _HOTSPOT_CACHE: "OrderedDict[Any, Any]" = OrderedDict()
 _AGGREGATE_CACHE: "OrderedDict[Any, Any]" = OrderedDict()
@@ -663,6 +664,10 @@ def _register_water_chain_api(app: FastAPI, state: Dict[str, Any],
             return _water_chain_error("preview not found", 404)
         return _water_chain_preview_response(request, text)
 
+    @app.post("/api/water-chain/cancel/{task_id}", response_model=None)
+    def cancel_water_chain(task_id: str) -> Response:
+        return _water_chain_cancel(state, task_id)
+
     @app.get("/api/water-chain/result/{task_id}/topology",
              response_model=None)
     def water_chain_result_topology(request: Request,
@@ -690,22 +695,72 @@ def _register_water_chain_api(app: FastAPI, state: Dict[str, Any],
                                     WATER_CHAIN_MEDIA_TYPE, path=Path(path))
 
 
+def _water_chain_selector(universe: Any, residue_id: int,
+                          chains: Optional[Dict[int, str]] = None
+                          ) -> Optional[str]:
+    chains = cached_chains(universe) if chains is None else chains
+    index = int(residue_id)
+    try:
+        residue = universe.residues[index]
+        auth_id = int(residue.resid)
+    except (IndexError, KeyError, TypeError, AttributeError):
+        return None
+    chain = str(chains.get(index, "") or "")
+    return (f"chain {chain} and resi {auth_id}" if chain
+            else f"resi {auth_id}")
+
+
 def _water_chain_selectors(universe: Any,
                           residue_ids: Sequence[int]) -> List[str]:
     """残基全局 resindex → Mol* Pymol 选择器（仅可视化，不写 h5）。"""
-    chains = cached_chains(universe)
     selectors = []
     for residue_id in residue_ids:
-        index = int(residue_id)
-        try:
-            residue = universe.residues[index]
-            auth_id = int(residue.resid)
-        except (IndexError, KeyError, TypeError, AttributeError):
-            continue
-        chain = str(chains.get(index, "") or "")
-        selectors.append(f"chain {chain} and resi {auth_id}" if chain
-                         else f"resi {auth_id}")
+        selector = _water_chain_selector(universe, residue_id)
+        if selector is not None:
+            selectors.append(selector)
     return selectors
+
+
+def _water_chain_participation(universe: Any,
+                               frames: Sequence[Any]) -> List[Dict[str, Any]]:
+    """canonical path 水残基的参与帧数、频率与最大连续帧数。"""
+    total = len(frames)
+    positions: Dict[int, List[int]] = {}
+    for frame_index, frame in enumerate(frames):
+        for residue_id in set(int(value) for value in frame.path):
+            positions.setdefault(residue_id, []).append(frame_index)
+    chains = cached_chains(universe)
+    rows = []
+    for residue_id, indices in positions.items():
+        selector = _water_chain_selector(universe, residue_id, chains)
+        rows.append({
+            "residue_id": residue_id,
+            "selector": selector or f"resi {residue_id}",
+            "label": _water_chain_residue_label(universe, residue_id),
+            "frames": len(indices),
+            "fraction": len(indices) / total if total else 0.0,
+            "max_run": _max_consecutive(indices)})
+    rows.sort(key=lambda row: (-row["frames"], row["residue_id"]))
+    return rows
+
+
+def _water_chain_residue_label(universe: Any, residue_id: int) -> str:
+    """真实水残基名 + auth 编号（跨力场 HOH/WAT/TIP3/HO4...）。"""
+    try:
+        residue = universe.atoms.residues[int(residue_id)]
+        return f"{str(residue.resname)}{int(residue.resid)}"
+    except (IndexError, KeyError, TypeError, AttributeError):
+        return f"residue {residue_id}"
+
+
+def _max_consecutive(indices: Sequence[int]) -> int:
+    if not indices:
+        return 0
+    best = current = 1
+    for previous, current_index in zip(indices, indices[1:]):
+        current = current + 1 if current_index == previous + 1 else 1
+        best = max(best, current)
+    return best
 
 
 def _water_chain_done_task(state: Dict[str, Any],
@@ -791,6 +846,33 @@ def _open_water_chain_result_universe(topology: str,
     return mda.Universe(topology, trajectory)
 
 
+class _WaterChainCancelled(Exception):
+    """worker 内部取消信号（不暴露 traceback）。"""
+
+
+def _water_chain_cancel(state: Dict[str, Any], task_id: str) -> Response:
+    with _water_chain_task_lock(state):
+        task = _water_chain_tasks(state).get(task_id)
+        if task is None:
+            return _water_chain_error("task not found", 404)
+        if task["state"] == "running":
+            task["cancel_requested"] = True
+            task["cancel_event"].set()
+            task["state"] = "cancelled"
+            task["error"] = "cancelled"
+            task["download"] = None
+        return JSONResponse({"ok": True, "state": task["state"]})
+
+
+def _water_chain_cancelled(state: Dict[str, Any], task_id: str) -> bool:
+    with _water_chain_task_lock(state):
+        task = _water_chain_tasks(state).get(task_id)
+        return bool(task is not None and (
+            task.get("state") == "cancelled"
+            or task.get("cancel_event") is not None
+            and task["cancel_event"].is_set()))
+
+
 def _water_chain_error(message: str, status: int) -> JSONResponse:
     return JSONResponse({"error": str(message)}, status_code=status)
 
@@ -822,9 +904,18 @@ def _water_chain_submit(payload: Dict[str, Any], state: Dict[str, Any],
         name=f"water-chain-{task_id}", daemon=True)
     try:
         thread.start()
+    except _WaterChainCancelled:
+        _water_chain_update_task(
+            state, task_id, state="cancelled", error="cancelled",
+            download=None, payload=None)
     except Exception as error:
-        _water_chain_update_task(state, task_id, state="failed",
-                                 error=str(error))
+        if _water_chain_cancelled(state, task_id):
+            _water_chain_update_task(
+                state, task_id, state="cancelled", error="cancelled",
+                download=None, payload=None)
+        else:
+            _water_chain_update_task(state, task_id, state="failed",
+                                     error=str(error))
         return _water_chain_error(f"water-chain failed: {error}", 400)
     return JSONResponse({"ok": True, "task": task_id, "state": "running"})
 
@@ -834,6 +925,8 @@ def _water_chain_worker(task_id: str, params: Dict[str, Any],
                         state: Dict[str, Any]) -> None:
     """后台线程：载入、逐帧分析、写 h5、更新任务状态。"""
     try:
+        if _water_chain_cancelled(state, task_id):
+            raise _WaterChainCancelled()
         universe = _open_water_chain_universe(str(top_path), str(traj_path))
         total = _water_chain_total(universe, params)
         _water_chain_update_task(state, task_id, total=total)
@@ -841,13 +934,20 @@ def _water_chain_worker(task_id: str, params: Dict[str, Any],
         result = analyze_water_chain(
             universe, params["from_selection"], params["to_selection"],
             max_waters=params["max_waters"], start=params["start"],
-            stop=params["stop"], stride=params["stride"], progress=report)
+            stop=params["stop"], stride=params["stride"],
+            endpoint_mode=WATER_CHAIN_ENDPOINT_MODE, progress=report)
         count = len(result.frames)
         if count:
             _water_chain_update_task(
                 state, task_id, done=count, total=count,
                 current_frame=count - 1)
+        if _water_chain_cancelled(state, task_id):
+            raise _WaterChainCancelled()
         path = _write_water_chain_h5(result, top_path, traj_path, params)
+        if _water_chain_cancelled(state, task_id):
+            raise _WaterChainCancelled()
+        if _water_chain_cancelled(state, task_id):
+            raise _WaterChainCancelled()
         token = _water_chain_remember(state, path)
         download = f"/download/water-chain/{token}"
         payload = {
@@ -861,17 +961,32 @@ def _water_chain_worker(task_id: str, params: Dict[str, Any],
             "frame_paths": {
                 str(frame.frame): _water_chain_selectors(universe, frame.path)
                 for frame in result.frames},
+            "water_participation": _water_chain_participation(
+                universe, result.frames),
             "download": download}
+        if _water_chain_cancelled(state, task_id):
+            raise _WaterChainCancelled()
         _water_chain_update_task(
             state, task_id, state="done", error=None, download=download,
             payload=payload)
+    except _WaterChainCancelled:
+        _water_chain_update_task(
+            state, task_id, state="cancelled", error="cancelled",
+            download=None, payload=None)
     except Exception as error:
-        _water_chain_update_task(state, task_id, state="failed",
-                                 error=str(error))
+        if _water_chain_cancelled(state, task_id):
+            _water_chain_update_task(
+                state, task_id, state="cancelled", error="cancelled",
+                download=None, payload=None)
+        else:
+            _water_chain_update_task(state, task_id, state="failed",
+                                     error=str(error))
 
 
 def _water_chain_progress(state: Dict[str, Any], task_id: str) -> Any:
     def report(done: int, total: int) -> None:
+        if _water_chain_cancelled(state, task_id):
+            raise _WaterChainCancelled()
         _water_chain_update_task(
             state, task_id, done=int(done), total=int(total),
             current_frame=max(int(done) - 1, 0))
@@ -1015,7 +1130,8 @@ def _water_chain_create_task(state: Dict[str, Any]) -> str:
         tasks[task_id] = {
             "id": task_id, "state": "running", "done": 0, "total": 0,
             "current_frame": 0, "download": None, "error": None,
-            "topology": None, "trajectory": None, "payload": None}
+            "topology": None, "trajectory": None, "payload": None,
+            "cancel_requested": False, "cancel_event": threading.Event()}
         _water_chain_trim_tasks(tasks)
         return task_id
 

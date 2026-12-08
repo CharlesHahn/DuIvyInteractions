@@ -14,6 +14,9 @@
   var STRIDE_DEFAULT = 1;
   var VALUE_DIGITS = 3;
   var TIME_DIGITS = 2;
+  var TASK_PARAM = "task";
+  var CANCEL_URL = "/api/water-chain/cancel/";
+  var STATS_LIMIT = 20;
 
   var submitBtn = document.getElementById("wcSubmit");
   var statusEl = document.getElementById("wcStatus");
@@ -25,7 +28,9 @@
   var downloadEl = document.getElementById("wcDownload");
   var progressEl = document.getElementById("wcProgress");
   var progressText = document.getElementById("wcProgressText");
+  var cancelBtn = document.getElementById("wcCancel");
   var busy = false;
+  var cancelling = false;
   var pollTimer = null;
   var activeTask = "";
 
@@ -41,6 +46,7 @@
   var TABLE_COLUMNS = ["frame", "time (ps)", "n_waters", "connected",
                        "shortest paths", "path", "max waters exceeded",
                        "paths capped"];
+  var STATS_COLUMNS = ["water", "frames", "fraction", "max run"];
 
   function byId(id) { return document.getElementById(id); }
 
@@ -105,7 +111,9 @@
       task: task,
       from_selectors: status.from_selectors || [],
       to_selectors: status.to_selectors || [],
-      frame_paths: status.frame_paths || {}
+      frame_paths: status.frame_paths || {},
+      frames: status.frames || [],
+      water_participation: status.water_participation || []
     });
   }
 
@@ -117,12 +125,16 @@
   function readJson(resp) {
     return resp.json().then(function (data) {
       if (!resp.ok) {
-        throw new Error(data && data.error ? String(data.error)
+        var failure = new Error(data && data.error ? String(data.error)
           : "HTTP " + resp.status);
+        failure.status = resp.status;
+        throw failure;
       }
       return data;
     }, function () {
-      throw new Error("HTTP " + resp.status);
+      var failure = new Error("HTTP " + resp.status);
+      failure.status = resp.status;
+      throw failure;
     });
   }
 
@@ -154,8 +166,82 @@
   function finishWithError(error) {
     clearPoll();
     finishBusy();
+    hideCancel();
     setStatus(error && error.message ? error.message
       : "water-chain failed", true);
+  }
+
+  function showCancel() {
+    if (!cancelBtn) return;
+    cancelBtn.hidden = false;
+    cancelBtn.disabled = false;
+  }
+
+  function hideCancel() {
+    if (cancelBtn) {
+      cancelBtn.hidden = true;
+      cancelBtn.disabled = false;
+    }
+    cancelling = false;
+  }
+
+  function cancelTask() {
+    if (!activeTask || cancelling) return;
+    cancelling = true;
+    if (cancelBtn) cancelBtn.disabled = true;
+    setStatus("cancelling…", false);
+    fetch(CANCEL_URL + encodeURIComponent(activeTask), { method: "POST" })
+      .then(readJson).then(function () {
+        /* 后端已接受取消：继续轮询直到 status=cancelled */
+      }).catch(function (error) {
+        cancelling = false;
+        if (cancelBtn) cancelBtn.disabled = false;
+        setStatus(error && error.message ? error.message : "cancel failed",
+          true);
+      });
+  }
+
+  function taskFromUrl() {
+    try {
+      return new URL(window.location.href).searchParams.get(TASK_PARAM) || "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function setTaskInUrl(nextTask) {
+    if (!window.history || typeof history.replaceState !== "function") return;
+    try {
+      var url = new URL(window.location.href);
+      url.searchParams.set(TASK_PARAM, nextTask);
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
+    } catch (error) {
+      /* URL 不可写时忽略；轮询仍在进行 */
+    }
+  }
+
+  function clearTaskFromUrl() {
+    if (!window.history || typeof history.replaceState !== "function") return;
+    try {
+      var url = new URL(window.location.href);
+      if (!url.searchParams.has(TASK_PARAM)) return;
+      url.searchParams.delete(TASK_PARAM);
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
+    } catch (error) {
+      /* 同上 */
+    }
+  }
+
+  /* 刷新/从 URL 返回：有 task 就恢复轮询（running 进度 / done 直接渲染） */
+  function restoreTask() {
+    var task = taskFromUrl();
+    if (!task) return;
+    activeTask = task;
+    busy = true;
+    submitBtn.disabled = true;
+    showCancel();
+    setStatus("restoring task…", false);
+    startPoll();
   }
 
   function resetProgress() {
@@ -190,6 +276,7 @@
         if (task !== activeTask) return;  /* 旧任务响应丢弃 */
         if (status.state === "done") {
           clearPoll();
+          hideCancel();
           var finished = parseInt(status.total, 10);
           if (progressEl && progressText && isFinite(finished) &&
               finished > 0) {
@@ -207,8 +294,20 @@
           finishWithError(new Error(status.error || "water-chain failed"));
           return;
         }
+        if (status.state === "cancelled") {
+          clearPoll();
+          hideCancel();
+          finishBusy();
+          setStatus("cancelled", false);
+          return;
+        }
         updateProgress(status);
       }).catch(function (error) {
+        if (error && error.status === 404) {
+          clearTaskFromUrl();
+          finishWithError(new Error("task not found or expired"));
+          return;
+        }
         finishWithError(error);
       });
   }
@@ -231,6 +330,8 @@
     submitBtn.disabled = true;
     clearPoll();
     disposeResult3D();
+    hideCancel();
+    clearTaskFromUrl();
     resetProgress();
     resultEl.classList.add("hidden");
     setStatus("starting water-chain task…", false);
@@ -244,6 +345,8 @@
           : "water-chain failed");
       }
       activeTask = String(result.task);
+      showCancel();
+      setTaskInUrl(activeTask);
       setStatus("running in the background…", false);
       startPoll();
     }).catch(function (error) {
@@ -258,6 +361,42 @@
     renderTable(frames);
     renderChart(frames);
     renderDownload(result.download);
+    renderWaterStats(result.water_participation || []);
+  }
+
+  /* 保守水表：fraction/frames 降序取前 20 */
+  function renderWaterStats(items) {
+    var statsEl = byId("wcWaterStats");
+    if (!statsEl) return;
+    clear(statsEl);
+    var rows = (items || []).slice().sort(function (a, b) {
+      return (b.fraction || 0) - (a.fraction || 0) ||
+        (b.frames || 0) - (a.frames || 0);
+    }).slice(0, STATS_LIMIT);
+    if (!rows.length) {
+      statsEl.textContent = "no water participation";
+      return;
+    }
+    var table = document.createElement("table");
+    var thead = document.createElement("thead");
+    var head = document.createElement("tr");
+    STATS_COLUMNS.forEach(function (name) {
+      head.appendChild(cell(name, "th"));
+    });
+    thead.appendChild(head);
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    rows.forEach(function (row) {
+      var tr = document.createElement("tr");
+      tr.appendChild(cell(row.label === undefined || row.label === null
+        ? "" : row.label));
+      tr.appendChild(cell(formatNumber(row.frames, 0)));
+      tr.appendChild(cell(formatNumber(row.fraction, VALUE_DIGITS)));
+      tr.appendChild(cell(formatNumber(row.max_run, 0)));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    statsEl.appendChild(table);
   }
 
   function renderSummary(summary) {
@@ -414,4 +553,6 @@
   bindBrowse("wcBrowseTopology", "wcTopology");
   bindBrowse("wcBrowseTrajectory", "wcTrajectory");
   submitBtn.addEventListener("click", onSubmit);
+  if (cancelBtn) cancelBtn.addEventListener("click", cancelTask);
+  restoreTask();
 })();

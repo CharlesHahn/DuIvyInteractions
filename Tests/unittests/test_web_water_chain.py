@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """水链 Web 后端：页面 context、参数校验、JSON API、h5 下载。"""
 
+import threading
 import time
 from collections import OrderedDict
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from DuIvyInteractions.web import app as web_app
 def _result():
     query = WaterChainQuery(
         from_selection="resid 1", to_selection="resid 2",
-        endpoint_mode="contact", hbond_distance=2.5, hbond_angle=120.0,
+        endpoint_mode="hbond", hbond_distance=2.5, hbond_angle=120.0,
         max_waters=8, start=0, stop=2, stride=1,
         tie_break="lexicographic_residue_id", algorithm_version="1.0",
         from_residue_ids=(0,), to_residue_ids=(1,))
@@ -52,8 +53,9 @@ def _payload(root, **overrides):
 class _FakeUniverse:
     def __init__(self):
         self.trajectory = [None, None]
-        self.residues = [SimpleNamespace(resid=index + 1)
+        self.residues = [SimpleNamespace(resname="SOL", resid=index + 1)
                          for index in range(12)]
+        self.atoms = SimpleNamespace(residues=self.residues)
 
 
 def _wait_task(client, task_id, timeout=3.0):
@@ -123,9 +125,16 @@ def test_post_water_chain_success_and_download(tmp_path, monkeypatch):
     assert data["to_selectors"] == ["chain A and resi 2"]
     assert data["frame_paths"] == {
         "0": ["chain A and resi 11", "chain A and resi 12"]}
+    assert data["water_participation"] == [
+        {"residue_id": 10, "selector": "chain A and resi 11",
+         "label": "SOL11", "frames": 1, "fraction": 1.0, "max_run": 1},
+        {"residue_id": 11, "selector": "chain A and resi 12",
+         "label": "SOL12", "frames": 1, "fraction": 1.0, "max_run": 1}]
     assert data["download"].startswith("/download/water-chain/")
     assert data["error"] is None
     assert seen["max_waters"] == 8 and seen["start"] == 0
+    assert seen["endpoint_mode"] == "hbond"
+    assert data["query"]["endpoint_mode"] == "hbond"
     download = client.get(data["download"])
     assert download.status_code == 200
     assert download.content.startswith(b"\x89HDF\r\n\x1a\n")
@@ -368,3 +377,105 @@ def test_result_3d_rejects_unknown_and_unfinished_tasks():
         "state": "running", "topology": "/tmp/t", "trajectory": "/tmp/x"}
     unfinished = web_app._water_chain_done_task(state, "running")
     assert unfinished.status_code == 409
+
+
+def test_water_participation_frames_fraction_and_max_run(monkeypatch):
+    frames = (
+        WaterChainFrame(0, 0.0, 2, True, 1, (10, 11), 1.9, 150.0),
+        WaterChainFrame(1, 1.0, 2, True, 1, (10, 12), 1.9, 150.0),
+        WaterChainFrame(2, 2.0, 2, True, 1, (10, 11), 1.9, 150.0))
+    universe = _FakeUniverse()
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda value: {index: "A" for index in range(12)})
+    rows = web_app._water_chain_participation(universe, frames)
+    assert [row["residue_id"] for row in rows] == [10, 11, 12]
+    assert rows[0] == {
+        "residue_id": 10, "selector": "chain A and resi 11",
+        "label": "SOL11", "frames": 3, "fraction": 1.0, "max_run": 3}
+    assert rows[1]["frames"] == 2 and rows[1]["max_run"] == 1
+    assert rows[1]["fraction"] == 2 / 3
+    assert rows[2]["frames"] == 1
+
+
+def test_cancel_running_task_and_completed_task(tmp_path, monkeypatch):
+    client, root = _client(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_analyze(universe, from_selection, to_selection, **kwargs):
+        started.set()
+        release.wait(2.0)
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", slow_analyze)
+    monkeypatch.setattr(web_app, "_open_water_chain_universe",
+                        lambda top, traj: _FakeUniverse())
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda universe: {index: "A" for index in range(12)})
+    task = client.post("/api/water-chain", json=_payload(root)).json()["task"]
+    assert started.wait(2.0)
+    cancelled = client.post(f"/api/water-chain/cancel/{task}")
+    assert cancelled.status_code == 200
+    assert cancelled.json() == {"ok": True, "state": "cancelled"}
+    release.set()
+    data = _wait_task(client, task)
+    assert data["state"] == "cancelled"
+    assert data["error"] == "cancelled"
+    assert data["download"] is None
+
+    def fast_analyze(universe, from_selection, to_selection, **kwargs):
+        return _result()
+
+    monkeypatch.setattr(web_app, "analyze_water_chain", fast_analyze)
+    done_task = client.post("/api/water-chain",
+                            json=_payload(root)).json()["task"]
+    done = _wait_task(client, done_task)
+    assert done["state"] == "done"
+    completed_cancel = client.post(
+        f"/api/water-chain/cancel/{done_task}")
+    assert completed_cancel.status_code == 200
+    assert completed_cancel.json() == {"ok": True, "state": "done"}
+
+
+def test_cancel_unknown_task_is_404(tmp_path):
+    client, _ = _client(tmp_path)
+    response = client.post("/api/water-chain/cancel/nope")
+    assert response.status_code == 404
+    assert response.json()["error"] == "task not found"
+
+
+def test_water_participation_label_uses_actual_resname(monkeypatch):
+    universe = _FakeUniverse()
+    universe.residues[10].resname = "HOH"
+    universe.residues[10].resid = 31195
+    frames = (WaterChainFrame(0, 0.0, 1, True, 1, (10,), 1.9, 150.0),)
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda value: {index: "W" for index in range(12)})
+    rows = web_app._water_chain_participation(universe, frames)
+    assert rows == [{
+        "residue_id": 10, "selector": "chain W and resi 31195",
+        "label": "HOH31195", "frames": 1, "fraction": 1.0,
+        "max_run": 1}]
+
+
+def test_hbond_endpoint_mode_differs_from_contact():
+    import numpy as np
+    import MDAnalysis as mda
+    from DuIvyInteractions.analysis.water_chain import analyze_water_chain
+
+    universe = mda.Universe.empty(
+        5, n_residues=3, atom_resindex=[0, 1, 2, 2, 2],
+        trajectory=True)
+    universe.add_TopologyAttr("name", ["C", "C", "OW", "HW1", "HW2"])
+    universe.add_TopologyAttr("element", ["C", "C", "O", "H", "H"])
+    universe.add_TopologyAttr("resname", ["LIG", "LIG", "SOL"])
+    universe.add_TopologyAttr("resid", [1, 2, 3])
+    universe.atoms.positions = np.array([
+        [-3.0, 0.0, 0.0], [3.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    contact = analyze_water_chain(
+        universe, "resid 1", "resid 2", endpoint_mode="contact")
+    hbond = analyze_water_chain(
+        universe, "resid 1", "resid 2", endpoint_mode="hbond")
+    assert contact.frames[0].n_waters == 1
+    assert hbond.frames[0].n_waters == -1

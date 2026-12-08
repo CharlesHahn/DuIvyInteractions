@@ -125,7 +125,9 @@ class TestWaterChainTemplate:
                                 ("wcStart", "input"), ("wcStop", "input"),
                                 ("wcStride", "input"),
                                 ("wcSubmit", "button"),
+                                ("wcCancel", "button"),
                                 ("wcStatus", "span"),
+                                ("wcWaterStats", "div"),
                                 ("wcSummary", "div"), ("wcTable", "div"),
                                 ("wcChart", "div"), ("wcDownload", "a"),
                                 ("wcProgress", "progress"),
@@ -272,6 +274,39 @@ class TestWaterChainScript:
         assert 'PICK_URL = "/api/pick"' in text
         assert 'PICK_BODY = "mode=file&kind=structure"' in text
 
+    def test_cancel_and_url_restore(self):
+        text = WC_JS.read_text(encoding="utf-8")
+        for token in ("wcCancel", 'CANCEL_URL = "/api/water-chain/cancel/"',
+                      "function cancelTask", "cancelling…",
+                      "function taskFromUrl", 'TASK_PARAM = "task"',
+                      "url.searchParams.set(TASK_PARAM, nextTask)",
+                      "url.searchParams.delete(TASK_PARAM)",
+                      "function restoreTask", "restoring task…",
+                      'cancelBtn.addEventListener("click", cancelTask)',
+                      "restoreTask();"):
+            assert token in text, token
+        poll = _function_body("pollStatus")
+        assert 'status.state === "cancelled"' in poll
+        assert "error.status === 404" in poll
+        assert "clearTaskFromUrl();" in poll
+        submit = _function_body("onSubmit")
+        assert "clearTaskFromUrl();" in submit
+        assert "hideCancel();" in submit
+        assert "showCancel();" in submit
+        assert "setTaskInUrl(activeTask);" in submit
+
+    def test_water_stats_table(self):
+        text = WC_JS.read_text(encoding="utf-8")
+        assert "STATS_LIMIT = 20" in text
+        body = _function_body("renderWaterStats")
+        assert ".slice(0, STATS_LIMIT)" in body
+        assert "no water participation" in body
+        render = _function_body("render")
+        assert "renderWaterStats(result.water_participation || [])" in render
+        mount = _function_body("mountResult3D")
+        assert "water_participation: status.water_participation || []" in mount
+        assert "frames: status.frames || []" in mount
+
     def test_no_document_keydown_or_innerhtml(self):
         text = WC_JS.read_text(encoding="utf-8")
         assert "innerHTML" not in text
@@ -306,6 +341,11 @@ class TestWaterChainPicker:
                        '"wcPickClear"', "wc-picker-panel", "wc-pick-mode"):
             assert legacy not in html, legacy
 
+    def test_conserved_waters_canonical_hint(self, env):
+        html = _render(env)
+        assert "canonical shortest path" in html
+        assert "only that canonical path is counted" in html
+
     def test_pick_modal_markup(self, env):
         html = _render(env)
         modal = _element(html, "div", "wcPickModal")
@@ -320,6 +360,8 @@ class TestWaterChainPicker:
             _element(html, tag, element_id)
         assert "disabled" in _element(html, "button", "wcPickUse")
         assert "wc-pick-viewer" in _element(html, "div", "wcViewer")
+        assert "hidden" in _element(html, "button", "wcCancel")
+        assert "conserved waters" in html
 
     def test_molstar_scripts_precede_picker(self, env):
         html = _render(env)
@@ -583,6 +625,24 @@ class TestWaterChainResult3D:
         viewer = _element(html, "div", "wcResult3DViewer")
         assert "wc-result-viewer" in viewer
 
+    def test_chain_existence_bar_present(self, env):
+        html = _render(env)
+        bar = _element(html, "div", "wcChainExistence")
+        assert "structure-existence" in bar
+        assert 'role="slider"' in bar
+        assert 'aria-label="water chain frames"' in bar
+        # 不复用 pair 页 dock 的 existenceBar id（base 里只有那一个）
+        assert html.count('id="existenceBar"') == 1
+        legend = html[html.index("wc-chain-legend"):]
+        legend = legend[:legend.index("</div>")]
+        assert "pt-legend" in legend
+        assert "water chain" in legend
+        assert "no path" in legend
+        assert "#3c5488" in legend
+        assert "var(--border)" in legend
+        css = APP_CSS.read_text(encoding="utf-8")
+        assert ".wc-chain-legend { margin-top: 4px; }" in css
+
     def test_view_script_loaded_after_molstar(self, env):
         html = _render(env)
         assert 'src="/static/water_chain_view.js"' in html
@@ -638,24 +698,29 @@ class TestWaterChainViewScript:
                       "viewportShowSettings: true"):
             assert token in text, token
 
-    def test_cartoon_ligand_and_colored_selectors(self):
+    def test_cartoon_ligand_and_frequency_styling(self):
         text = WC_VIEW_JS.read_text(encoding="utf-8")
         for token in ('buildStaticLayer("polymer", "wc-polymer"',
                       "{ type: CARTOON_TYPE }",
                       'buildStaticLayer("ligand", "wc-ligand"',
-                      "COLOR_FROM = 0x3c5488", "COLOR_TO = 0xe64b35",
-                      "COLOR_WATER = 0x0e7490",
-                      'params.color = "uniform";',
-                      "params.colorParams = { value: molstarColor(color) };"):
+                      "ENDPOINT_SIZE = 0.30", "LIGAND_SIZE = 0.28",
+                      "function stickParams(fraction)",
+                      "sizeFactor: 0.20 + 0.12 * value",
+                      "alpha: 0.35 + 0.65 * value",
+                      "plainStickParams(ENDPOINT_SIZE)",
+                      "participationMap(opts.water_participation)"):
             assert token in text, token
+        # 不再传 Mol* Color：5.13 uniform theme 期望 Color 对象，number 会崩
+        for token in ("colorParams", "molstarColor", "lerpColor",
+                      "waterColor"):
+            assert token not in text, token
 
     def test_frame_paths_polled_and_rebuilt_only(self):
         text = WC_VIEW_JS.read_text(encoding="utf-8")
         for token in ("Model.TrajectoryInfo", "currentFrameIndex",
                       "setInterval(pollFrame, FRAME_POLL_MS)",
                       "clearInterval(frameTimer)", "renderPathForFrame",
-                      "framePaths[String(frame)]",
-                      "deleteComponent(previous)"):
+                      "framePaths[String(frame)]", "clearPathLayers()"):
             assert token in text, token
         body = _view_function("pollFrame")
         assert "currentFrameIndex()" in body
@@ -665,6 +730,71 @@ class TestWaterChainViewScript:
         # 无自定义帧控件
         for token in ("framePrev", "frameNext", 'type="range"', "slider"):
             assert token not in text, token
+
+    def test_path_lines_and_w_labels(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        for token in ("MAX_LABELED = 50", "DASH_LENGTH", "LINES_SIZE",
+                      "managers.structure.measurement",
+                      "options.customText = text",
+                      '"W" + (index + 1)', "deleteMeasurementCells",
+                      "function clearPathLayers"):
+            assert token in text, token
+        body = _view_function("drawPathLines")
+        assert "!locations || !locations.length" in body
+        assert "!fromLoci || !toLoci" in body
+        assert "addDistance(points[index], points[index + 1], label)" in body
+        assert "MAX_LABELED" in body
+
+    def test_per_water_components_use_fraction_styling(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        assert '"wc-water-" + index' in text
+        assert "stickParams(participation[selector])" in text
+        assert "waterRefs.push(info.ref)" in text
+        assert "waterLoci.push(loci)" in text
+        body = _view_function("renderPathForFrame")
+        assert "MAX_LABELED" in body
+        assert "buildWaterLayers(selectors, seq)" in body
+        assert "drawPathLines(locations)" in body
+
+    def test_chain_existence_bar_rendering(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        for token in ('existenceEl = document.getElementById("wcChainExistence")',
+                      "function renderExistence",
+                      "function waterChainAt", "entry.connected",
+                      "entry.max_waters_exceeded",
+                      '" waters"', '"no water chain"',
+                      'span.className = on ? "on" : ""',
+                      "function highlightExistence",
+                      "function resultIndexForFrame",
+                      "aria-valuenow"):
+            assert token in text, token
+
+    def test_chain_existence_bar_click_drag_and_keys(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        for token in ("DRAG_DEBOUNCE_MS = 60",
+                      "function requestBarFrame", "showFrame(target)",
+                      "function onBarPointerDown", "function onBarPointerMove",
+                      "function onBarPointerUp", "setPointerCapture",
+                      "scheduleBarFrame(index)",
+                      'existenceEl.addEventListener("pointerdown"',
+                      'existenceEl.addEventListener("keydown"',
+                      "onBarKeyDown", '"ArrowRight"', '"ArrowLeft"',
+                      '"Home"', '"End"'):
+            assert token in text, token
+        assert "framePrev" not in text
+        assert "frameNext" not in text
+
+    def test_chain_existence_synced_with_poll_and_dispose(self):
+        poll = _view_function("pollFrame")
+        assert "highlightExistence(index);" in poll
+        assert poll.index("highlightExistence(index);") < poll.index(
+            "renderPathForFrame(index")
+        dispose = _view_function("dispose")
+        assert "existenceEl.removeChild" in dispose
+        assert 'existenceEl.classList.add("hidden")' in dispose
+        mount = _view_function("mount")
+        assert "frames = opts.frames || [];" in mount
+        assert "renderExistence();" in mount
 
     def test_initial_frame_prefers_first_path(self):
         body = _view_function("framesWithPaths")

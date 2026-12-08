@@ -1336,6 +1336,9 @@ tr.clickable { cursor: pointer; }
   background: #fff;
 }
 .wc-result-viewer > div { width: 100%; height: 100%; }
+
+/* 水链 existence 条的小图例：只做颜色说明，不抢视觉 */
+.wc-chain-legend { margin-top: 4px; }
 .wc-pick-foot {
   display: flex;
   align-items: center;
