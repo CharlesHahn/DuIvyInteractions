@@ -1,6 +1,12 @@
 # 变更日志
 
-## 未发布
+## v0.3.0（2026-12-09）
+
+### 水链分析
+
+- 新增 `dii water-chain -t md.tpr -f md.xtc -o water_chain.h5 --from <selection> --to <selection>`：逐帧计算两组原子间的最短水链，输出独立 h5；支持 `--max-waters`、氢键距离/角度与端点模式
+- Web 新增 `/water-chain` 页面：路径载入或后台任务、逐帧统计、3D 水链、长度直方图、全最短路径与 PBC 显示展开
+- 水链 h5 可独立载入与下载，结果与交互分析解耦，不再依赖重新跑轨迹
 
 ### 运行日志
 

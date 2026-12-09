@@ -1,6 +1,6 @@
 # Installation and Environment Setup
 
-This document explains how to install DuIvyInteractions and verify the environment. The released package version is 0.2.0 (`pyproject.toml`), and result files use HDF5 format version 1.0.
+This document explains how to install DuIvyInteractions and verify the environment. The released package version is 0.3.0 (`pyproject.toml`), and result files use HDF5 format version 1.0.
 
 ## System Requirements
 
@@ -25,7 +25,7 @@ Installing DuIvyInteractions automatically installs the following Python depende
 Optional dependencies:
 
 - **Development/testing**: `pip install -e ".[dev]"` additionally installs pytest (the `[project.optional-dependencies].dev` entry).
-- **Web UI**: `pip install "duivyinteractions[viz]"` additionally installs FastAPI, uvicorn, Jinja2, and httpx (the `[project.optional-dependencies].viz` entry). The 0.2.0 wheel already contains the Web templates, static assets, and vendored Mol\* / Plotly, so no Node.js build chain is required. See the [Web Interface Guide](web.md).
+- **Web UI**: `pip install "duivyinteractions[viz]"` additionally installs FastAPI, uvicorn, Jinja2, and httpx (the `[project.optional-dependencies].viz` entry). The 0.3.0 wheel already contains the Web templates, static assets, and vendored Mol\* / Plotly, so no Node.js build chain is required. See the [Web Interface Guide](web.md).
 
 ### MDAnalysis Version and tpr Compatibility
 
@@ -39,7 +39,7 @@ Binary tpr parsing depends on MDAnalysis support for the corresponding GROMACS v
 pip install duivyinteractions
 ```
 
-The package name is `duivyinteractions` (current package version 0.2.0). Installing from PyPI requires the package to have been published (publication status is governed by PyPI); for source installation see "Method 2" below. All dependencies are installed automatically, and the `dii` command is registered on PATH (entry: `[project.scripts]` in `pyproject.toml`, pointing to `DuIvyInteractions.DII:main`).
+The package name is `duivyinteractions` (current package version 0.3.0). Installing from PyPI requires the package to have been published (publication status is governed by PyPI); for source installation see "Method 2" below. All dependencies are installed automatically, and the `dii` command is registered on PATH (entry: `[project.scripts]` in `pyproject.toml`, pointing to `DuIvyInteractions.DII:main`).
 
 ### Method 2: Install from Source (Development)
 

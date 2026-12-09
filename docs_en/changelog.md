@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.3.0 (2026-12-09)
+
+### Water-chain analysis
+
+- New `dii water-chain -t md.tpr -f md.xtc -o water_chain.h5 --from <selection> --to <selection>`: computes the shortest water chain between two atom selections per frame and writes a standalone h5; supports `--max-waters`, H-bond distance/angle and endpoint modes
+- New Web `/water-chain` page: load by path or run in the background, per-frame statistics, 3D water chains, length histogram, all shortest paths and PBC display expansion
+- Water-chain h5 files can be loaded and downloaded independently; results are decoupled from interactive analysis and do not require rerunning the trajectory
 
 ### Run Logs
 

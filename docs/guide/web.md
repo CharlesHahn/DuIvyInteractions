@@ -1,6 +1,6 @@
 # Web 界面使用指南
 
-`dii web` 是 DuIvyInteractions 0.2.0 提供的本地 Web 界面：在浏览器中浏览已生成的 h5 结果、查看 pairs × frames 矩阵与逐帧明细、在 Mol\* 中检查相互作用结构，也可以直接从 Web 发起一次 `dii run` 计算。它面向单用户、本机优先的使用方式，默认只监听 `127.0.0.1`，**不提供文件上传**，所有输入路径都由运行 Web 服务的机器读取。
+`dii web` 是 DuIvyInteractions 0.3.0 提供的本地 Web 界面：在浏览器中浏览已生成的 h5 结果、查看 pairs × frames 矩阵与逐帧明细、在 Mol\* 中检查相互作用结构，也可以直接从 Web 发起一次 `dii run` 计算。它面向单用户、本机优先的使用方式，默认只监听 `127.0.0.1`，**不提供文件上传**，所有输入路径都由运行 Web 服务的机器读取。
 
 > Web 界面直接读取 h5，不需要先执行 `dii export`。xvg/xpm/csv 导出仍然适合离线绘图与归档；Web 适合交互式排查与展示。
 
@@ -18,7 +18,7 @@ pip install "duivyinteractions[viz]"
 pip install -e ".[viz]"
 ```
 
-`[viz]` 会额外安装 FastAPI、uvicorn、Jinja2 与 httpx。0.2.0 的 wheel 已包含 `web/templates`、`web/static` 以及随包分发的 Mol\* / Plotly 静态资源，因此运行 Web 不需要 Node.js 构建链，也不依赖 CDN。
+`[viz]` 会额外安装 FastAPI、uvicorn、Jinja2 与 httpx。0.3.0 的 wheel 已包含 `web/templates`、`web/static` 以及随包分发的 Mol\* / Plotly 静态资源，因此运行 Web 不需要 Node.js 构建链，也不依赖 CDN。
 
 安装后可先检查子命令：
 
@@ -138,7 +138,7 @@ dii web --port 9000
 
 metadata 面板显示 h5 路径、类型、pairs/frames、时间范围、指标列表、flags，以及文件大小、修改时间、格式版本和文件内 Interaction 数。
 
-若 h5 由 0.2.0 的 `dii run` 生成，还会显示 `run provenance`：
+若 h5 由 0.3.0 的 `dii run` 生成，还会显示 `run provenance`：
 
 - 创建时间、`dii` 版本、力场、策略、配对方式、是否标记冗余；
 - 本次运行请求的相互作用类型与 `--select` 表达式；
@@ -262,7 +262,7 @@ metadata 面板显示 h5 路径、类型、pairs/frames、时间范围、指标�
 
 ## h5 的 `run/` 溯源组
 
-0.2.0 的 `dii run` 会在 h5 顶层写入可选的 `run/` 组，记录 topology/trajectory/output、力场、策略、select/pairing、`--mark-redundant`、创建时间、`dii` 版本、工作目录与等价 argv；`run/inputs` 另存输入文件的 size/mtime 指纹。
+0.3.0 的 `dii run` 会在 h5 顶层写入可选的 `run/` 组，记录 topology/trajectory/output、力场、策略、select/pairing、`--mark-redundant`、创建时间、`dii` 版本、工作目录与等价 argv；`run/inputs` 另存输入文件的 size/mtime 指纹。
 
 该组是可选的：旧 h5 没有它，`load_interactions` 与 `dii export` 的读取行为不变，`format_version` 仍为 `1.0`。Web 的类型页用它展示 provenance，单对页 3D 区用它尝试自动载入。完整字段与兼容性说明见{doc}`/reference/data_format`。
 

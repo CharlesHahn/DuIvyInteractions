@@ -1,6 +1,6 @@
 # Web Interface Guide
 
-`dii web` is the local Web UI shipped with DuIvyInteractions 0.2.0. It lets you browse existing h5 results in a browser, inspect the pairs × frames matrix and per-frame details, examine interactions in a Mol\* 3D view, and launch a `dii run` calculation from the Web page. It is designed for single-user, local-first use: it listens on `127.0.0.1` by default, **does not provide file uploads**, and reads every input path on the machine running the Web server.
+`dii web` is the local Web UI shipped with DuIvyInteractions 0.3.0. It lets you browse existing h5 results in a browser, inspect the pairs × frames matrix and per-frame details, examine interactions in a Mol\* 3D view, and launch a `dii run` calculation from the Web page. It is designed for single-user, local-first use: it listens on `127.0.0.1` by default, **does not provide file uploads**, and reads every input path on the machine running the Web server.
 
 > The Web UI reads h5 files directly, so `dii export` is not required first. xvg/xpm/csv export remains the right choice for offline plotting and archiving; the Web UI is for interactive inspection and presentation.
 
@@ -18,7 +18,7 @@ For a source install:
 pip install -e ".[viz]"
 ```
 
-The `[viz]` extra adds FastAPI, uvicorn, Jinja2, and httpx. The 0.2.0 wheel already contains `web/templates`, `web/static`, and the vendored Mol\* / Plotly assets, so running the Web UI requires neither a Node.js build chain nor a CDN.
+The `[viz]` extra adds FastAPI, uvicorn, Jinja2, and httpx. The 0.3.0 wheel already contains `web/templates`, `web/static`, and the vendored Mol\* / Plotly assets, so running the Web UI requires neither a Node.js build chain nor a CDN.
 
 After installation, check the subcommand:
 
@@ -138,7 +138,7 @@ The toolbar at the top of the page provides `CSV (all rows)` and `xvg/xpm (zip)`
 
 The metadata panel shows the h5 path, type, pairs/frames, time range, metric list, and flags, plus file size, modification time, format version, and the number of Interactions in the file.
 
-If the h5 was produced by `dii run` in 0.2.0, a `run provenance` block also shows:
+If the h5 was produced by `dii run` in 0.3.0, a `run provenance` block also shows:
 
 - creation time, `dii` version, force field, strategy, pairing mode, and whether redundant marking was requested;
 - the interaction types and `--select` expressions requested by that run;
@@ -262,7 +262,7 @@ Only one job may run at a time; the five most recent jobs are kept in process me
 
 ## The `run/` Provenance Group in h5
 
-`dii run` in 0.2.0 writes an optional top-level `run/` group recording topology/trajectory/output, force field, strategy, select/pairing, `--mark-redundant`, creation time, `dii` version, working directory, and the equivalent argv; `run/inputs` separately stores size/mtime fingerprints of the input files.
+`dii run` in 0.3.0 writes an optional top-level `run/` group recording topology/trajectory/output, force field, strategy, select/pairing, `--mark-redundant`, creation time, `dii` version, working directory, and the equivalent argv; `run/inputs` separately stores size/mtime fingerprints of the input files.
 
 The group is optional: an older h5 without it reads exactly as before through `load_interactions` and `dii export`, and `format_version` remains `1.0`. The type page uses it for provenance, and the pair page's 3D area uses it for auto-load. See {doc}`/reference/data_format` for the full field list and compatibility notes.
 

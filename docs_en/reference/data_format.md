@@ -4,7 +4,7 @@
 
 ## Top-Level Structure
 
-The top level of an h5 file is an HDF5 container holding attributes and multiple interaction subgroups. `save_interactions` writes the top-level attributes `format_version` (currently `"1.0"`, see `FORMAT_VERSION` in `h5.py`) and `n_interactions`, then writes each `Interaction` as an `interaction_<i>` subgroup; on reading, `n_interactions` serves as the loop bound for reading them back. In 0.2.0 an optional top-level `run/` provenance group may also be present (older h5 files do not have it).
+The top level of an h5 file is an HDF5 container holding attributes and multiple interaction subgroups. `save_interactions` writes the top-level attributes `format_version` (currently `"1.0"`, see `FORMAT_VERSION` in `h5.py`) and `n_interactions`, then writes each `Interaction` as an `interaction_<i>` subgroup; on reading, `n_interactions` serves as the loop bound for reading them back. In 0.3.0 an optional top-level `run/` provenance group may also be present (older h5 files do not have it).
 
 ```
 <file.h5>/

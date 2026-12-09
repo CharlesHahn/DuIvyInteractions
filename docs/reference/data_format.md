@@ -4,7 +4,7 @@
 
 ## 顶层结构
 
-h5 文件顶层是一个 HDF5 容器，含属性（attrs）与多个 interaction 子组。`save_interactions` 写入顶层属性 `format_version`（当前 `"1.0"`，见 `h5.py` 的 `FORMAT_VERSION`）与 `n_interactions`，随后每个 `Interaction` 写为一个 `interaction_<i>` 子组；读取时以 `n_interactions` 为循环上界逐个读回。0.2.0 还可在顶层写出可选的 `run/` 运行溯源组（旧 h5 没有该组）。
+h5 文件顶层是一个 HDF5 容器，含属性（attrs）与多个 interaction 子组。`save_interactions` 写入顶层属性 `format_version`（当前 `"1.0"`，见 `h5.py` 的 `FORMAT_VERSION`）与 `n_interactions`，随后每个 `Interaction` 写为一个 `interaction_<i>` 子组；读取时以 `n_interactions` 为循环上界逐个读回。0.3.0 还可在顶层写出可选的 `run/` 运行溯源组（旧 h5 没有该组）。
 
 ```
 <file.h5>/

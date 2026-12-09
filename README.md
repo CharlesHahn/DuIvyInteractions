@@ -46,7 +46,7 @@ pip install duivyinteractions
 - **基团鉴定**：4 个力场识别器（amber / gromos / charmm / opls）
 - **相互作用检测**：8 类相互作用；现行策略 `two_pass`（默认）/ `per_frame`，支持 PBC（MIC）、`--select/--pairing` 与 `--mark-redundant`
 - **结果输出**：HDF5（format 1.0，含可选 `flags/` 标记组与顶层 `run/` 溯源组）、xvg / xpm / CSV 导出
-- **Web UI（0.2.0）**：浏览、单对 3D、残基热点，并可从 Web 发起 `dii run`
+- **Web UI（0.3.0）**：浏览、单对 3D、残基热点，并可从 Web 发起 `dii run`
 - **待定与限制**：`per_tuple` 策略处于待定状态（可能被舍弃）；GROMOS 配体不支持，详见 `docs/reference/limitations.md`
 
 ## 使用
@@ -148,7 +148,7 @@ pip install duivyinteractions
 - **Group identification**: 4 force-field identifiers (amber / gromos / charmm / opls)
 - **Interaction detection**: 8 interaction types; current strategies `two_pass` (default) / `per_frame`, with PBC (MIC), `--select/--pairing`, and `--mark-redundant`
 - **Output**: HDF5 (format 1.0, with an optional `flags/` group and a top-level `run/` provenance group), xvg / xpm / CSV export
-- **Web UI (0.2.0)**: browsing, per-pair 3D, residue hotspots, and launching `dii run` from the browser
+- **Web UI (0.3.0)**: browsing, per-pair 3D, residue hotspots, and launching `dii run` from the browser
 - **Pending and limitations**: the `per_tuple` strategy is pending (may be dropped); GROMOS ligands are unsupported; see `docs_en/reference/limitations.md`
 
 ## Usage
