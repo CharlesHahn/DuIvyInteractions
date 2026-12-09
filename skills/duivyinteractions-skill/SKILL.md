@@ -1,12 +1,12 @@
 ---
 name: duivyinteractions-skill
-description: 操作 DuIvyInteractions（dii）命令行工具：对 GROMACS tpr+xtc 轨迹运行分子相互作用检测（氢键、π-π 堆积、盐桥、疏水、卤键、金属配位、水桥、π-阳离子共 8 类），并将 h5 结果导出为 xvg/xpm/csv。当用户要求运行 dii、做分子相互作用分析、处理 MD 轨迹的相互作用，或导出/查看 .h5 相互作用结果时使用本技能。即使用户没有明确说出 "dii"，只要任务涉及 MD 轨迹中蛋白-配体/分子间相互作用（氢键、堆积、盐桥等）的检测或结果导出，也应主动使用本技能。
-compatibility: Requires Python 3.9+ with numpy / MDAnalysis / h5py / scipy / DuIvyTools; installs via pip install duivyinteractions
+description: 操作 DuIvyInteractions（dii）命令行与 Web 工具：对 GROMACS tpr+xtc 轨迹运行分子相互作用检测（氢键、π-π 堆积、盐桥、疏水、卤键、金属配位、水桥、π-阳离子共 8 类），将 h5 结果导出为 xvg/xpm/csv，或用 `dii web` 在浏览器中查看 h5（总览/矩阵/单对 3D/残基热点/发起 run）。当用户要求运行 dii、做分子相互作用分析、处理 MD 轨迹的相互作用，或导出/查看 .h5 相互作用结果时使用本技能。即使用户没有明确说出 "dii"，只要任务涉及 MD 轨迹中蛋白-配体/分子间相互作用（氢键、堆积、盐桥等）的检测、导出或可视化，也应主动使用本技能。
+compatibility: Requires Python 3.9+ with numpy / MDAnalysis / h5py / scipy / DuIvyTools; installs via pip install duivyinteractions; Web UI additionally requires the `[viz]` extra
 ---
 
 # DuIvyInteractions（dii）操作指南
 
-DuIvyInteractions（命令 `dii`）是分子动力学（MD）相互作用分析工具：直接读 GROMACS tpr 中的力场原子类型确定性识别化学基团，逐帧检测相互作用，结果存 h5，可导出 xvg/xpm/csv。本技能说明如何正确使用 `dii run`（检测）与 `dii export`（导出），以及常见坑。具体参数细节以 `dii run --help` / `dii export --help` 为准，本技能只讲要点。
+DuIvyInteractions（命令 `dii`）是分子动力学（MD）相互作用分析工具：直接读 GROMACS tpr 中的力场原子类型确定性识别化学基团，逐帧检测相互作用，结果存 h5，可导出 xvg/xpm/csv，也可用 `dii web` 本地浏览。本技能说明如何正确使用 `dii run`（检测）、`dii export`（导出）、`dii web`（查看）以及常见坑。具体参数细节以 `dii run --help` / `dii export --help` / `dii web --help` 为准，本技能只讲要点。
 
 ## 环境
 
@@ -15,7 +15,8 @@ DuIvyInteractions（命令 `dii`）是分子动力学（MD）相互作用分析�
   - `dii ...`（CLI 入口）
   - `python -m DuIvyInteractions.DII ...`（入口不可用时兜底）
 - 依赖：Python >= 3.9，numpy / MDAnalysis / h5py / scipy / DuIvyTools；dii 直接读 tpr 二进制（MDAnalysis），无需 GROMACS / gmx dump
-- 动手前先确认可用：`dii --help`；需要完整参数时让 agent 自己跑 `dii run --help` / `dii export --help`
+- Web 额外依赖：`pip install "duivyinteractions[viz]"`（FastAPI / Uvicorn / Jinja2 / httpx）；只跑 CLI 不需要
+- 动手前先确认可用：`dii --help`；需要完整参数时让 agent 自己跑 `dii run --help` / `dii export --help` / `dii web --help`
 
 ## 快速开始示例
 
@@ -34,6 +35,12 @@ DuIvyInteractions（命令 `dii`）是分子动力学（MD）相互作用分析�
 > 2. 说明：`--select` 各定义一侧原子集合（MDAnalysis 语法），`--pairing between` 只保留跨侧对（界面分析）
 > 3. 单 select（如 `--select "segid A"`）为分子内分析；`--select "byres around 6 (resname LIG)"` 限定口袋残基
 
+> **输入**：用户已有 `out/*.h5`，要求"在网页里看看结果/3D"
+> **输出**：
+> 1. `pip install "duivyinteractions[viz]"`（若未装 Web 依赖）
+> 2. `dii web --port 8888 --root /path/to/data`（root 应覆盖 h5 及 topology/trajectory；本机可省略 root）
+> 3. 浏览器打开 `http://127.0.0.1:8888`，从总览载入 h5；3D 需要 topology + trajectory，能自动读 h5 的 `run/` 记录时自动载入，否则在结构面板手动选择
+
 ## dii run —— 检测相互作用
 
 ```
@@ -45,9 +52,9 @@ dii run -t <topology.tpr> -f <trajectory.xtc> -o <out_dir> --ff amber [选项]
 - 8 种类型：`hydrogen_bond, pi_stacking, salt_bridge, hydrophobic, halogen_bond, metal_coordination, water_bridge, pi_cation`
 
 要点：
-- 每个类型输出独立 `<type>.h5` 到输出目录
+- 每个类型输出独立 `<type>.h5` 到输出目录；输出目录还会落 `dii-run.log`（本次运行的 argv、cwd、版本、警告；Web 任务页可下载）
 - 单个类型失败不中断其余，打印 `[WARN] <type> detection failed: <原因>`
-- 策略：`two_pass` 默认且最快（KDTree 优化）；长轨迹（数万帧以上）优先 `two_pass`，避免 `per_frame` 预分配大矩阵；`per_tuple` 是参考实现、最慢
+- 策略：`two_pass` 默认且最快（KDTree 优化）；长轨迹（数万帧以上）优先 `two_pass`，避免 `per_frame` 预分配大矩阵；`per_tuple` 是旧参考实现，**不推荐使用**——已不维护、测试不跑，且 PBC、新水桥判据、`--mark-redundant` 均不支持，后续可能移除
 - `--mark-redundant`：输出 `hydrophobic.h5` 的 `flags/redundant_pi_stacking` 与 CSV 的 `avg_redundant_pi_stacking` 列；xvg/xpm 不删数据；只跑 hydrophobic 时自动补跑 π-π（多一个 `pi_stacking.h5`）
 - 先跑少量类型验证命令正确，再全量
 
@@ -65,6 +72,21 @@ dii export -i <result.h5> -o <export_dir>
   - `<type>_summary.csv`：每对汇总（occupancy、均值/标准差；occupancy=0 或全 NaN 的对跳过）
   - π-stacking 额外 `<type>_type.xpm`（0=无、1=T 型、2=P 型）
 - 终端打印概览：`Type / Pairs / Frames / Time range / Top 5 occupancies`
+
+## dii web —— 本地查看结果（可选）
+
+```
+pip install "duivyinteractions[viz]"
+dii web --port 8888 [--host 0.0.0.0] [--root <data_dir>] [--token <token>]
+```
+
+- 读取目录中的 `*.h5`，页面包括：总览（数据集/多来源）、类型页（pairs × frames 矩阵、聚合表、逐帧表、曲线、导出）、单对页（summary + 残基级 3D + 帧浏览）、残基热点页、run / job 页（可从网页发起 `dii run`）
+- **3D 依赖 topology + trajectory**：两条路径都必须在 `--root` 内且 Web 进程可读；h5 有 `run/` 记录时可自动载入（文件缺失或大小变化会要求确认，不会静默加载）；没有记录时在结构面板手动选择
+- **目录浏览器**：`browse…` 打开服务端目录弹窗；`use this folder` 以弹窗顶部路径输入框为准，初始路径取 `--root`（未设时当前目录）；目录列表失败时仍可用当前路径
+- **安全/范围**：默认只监听 127.0.0.1；绑定非回环时会自动生成 token（也可 `--token` 指定），但 token 走明文 HTTP，公网访问请用 SSH 隧道/HTTPS 反代；`--root` 限制可浏览/可读路径
+- **单用户、进程内状态**：数据源、任务、最近任务在内存中，重启即丢；没有多用户隔离/文件上传/持久化队列
+- Web 也可下载结果：单对 CSV、曲线 PNG、类型 `xvg/xpm (zip)`、任务日志；下载失败时以浏览器返回内容为准
+- 具体页面与限制见 `docs/guide/web.md`
 
 ## 能力边界（避免误用）
 
@@ -86,10 +108,14 @@ dii export -i <result.h5> -o <export_dir>
 | `'all' cannot be mixed with other types` | `all` 与具体类型混用 | 要么只用 `all`，要么只列具体类型 |
 | `[skip] <type>: nothing to export` | 该类型 0 对或 0 帧 | 正常提示，跳过导出 |
 | `[WARN] <type> detection failed: ...` | 该类型检测异常 | 看错误原因；其余类型不受影响 |
+| `ModuleNotFoundError: fastapi/uvicorn` | 只装了基础包，没装 Web 依赖 | `pip install "duivyinteractions[viz]"` |
+| Web 打不开 / 3D 一直空 | 没有载入 h5、或 3D 缺 topology/trajectory | 先载入 h5；在结构面板手动选拓扑/轨迹，或让 h5 的 `run/` 记录指向可读文件 |
+| `structure path outside root` | 结构文件不在 `--root` 内 | 调大/调整 `--root`，或把文件放进 root |
+| 非本机访问要求 token | `--host` 不是回环地址 | 用启动时打印的 token，或显式 `--token`；建议 SSH 隧道 |
 
 ## 工作流建议
 
 1. 先用少量类型/小轨迹验证可跑通，再全量
-2. run 完成后用 `dii export` 出可视化产物
+2. run 完成后用 `dii export` 出可视化产物，或用 `dii web` 交互查看
 3. 分析 `_summary.csv` 按 occupancy 排序，找高占位相互作用对
 4. 需要看图时用 DuIvyTools：`dit xvg_show -f <file>.xvg`、`dit xpm_show -f <file>.xpm`

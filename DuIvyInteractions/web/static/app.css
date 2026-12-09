@@ -1261,6 +1261,205 @@ tr.clickable { cursor: pointer; }
 
 .run-status { margin: 12px 0 0; font-size: 12.5px; color: var(--muted); }
 .run-status.error { color: var(--danger); }
+/* 与按钮同处 flex 行时不要额外上边距（run 页仍用全局 12px） */
+.run-actions .run-status { margin: 0; }
+
+/* 水链页进度条：单独一行，与状态行分开 */
+.wc-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 0;
+}
+.wc-progress progress {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  height: 8px;
+  border-radius: 4px;
+  accent-color: var(--accent);
+}
+.wc-progress-text {
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 水链输入栅格：路径类占满行，from/to 各 6 列，数字各 3 列 */
+.wc-run-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+.wc-field-topology,
+.wc-field-trajectory,
+.wc-field-output { grid-column: span 4; }
+.wc-quick-row {
+  grid-column: span 12;
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 3fr)
+                         repeat(4, minmax(0, 1fr));
+  gap: 14px 10px;
+}
+.wc-quick-row input[type="number"] {
+  width: 100%;
+  min-width: 0;
+}
+
+/* 页面级 load 入口：section head 右侧，不挤压 h1 */
+.section-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.section-head-actions .run-status { margin: 0; }
+
+/* attached input group：input 与右侧按钮共用一个外框，focus 不出现双框 */
+.wc-run-grid .run-input-row {
+  display: flex;
+  gap: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.wc-run-grid .run-input-row input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.wc-run-grid .run-input-row input:focus {
+  outline: none;
+  border-color: transparent;
+}
+.wc-run-grid .run-input-row button {
+  flex: none;
+  white-space: nowrap;
+  border: 0;
+  border-left: 1px solid var(--border-strong);
+  border-radius: 0;
+  background: var(--surface-2);
+}
+.wc-run-grid .run-input-row:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.wc-histogram { min-height: 220px; }
+
+/* 3D path 模式切换：canonical（顺序连线） / union（全部最短路径水节点） */
+.wc-path-mode { margin: 8px 0 4px; }
+.wc-path-mode .btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.wc-run-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 16px 0 8px;
+}
+.wc-run-toolbar .run-status { margin: 0; }
+
+@media (max-width: 900px) {
+  .wc-field-topology,
+  .wc-field-trajectory,
+  .wc-field-output { grid-column: span 6; }
+  .wc-quick-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wc-field-from,
+  .wc-field-to { grid-column: span 2; }
+}
+@media (max-width: 640px) {
+  .wc-page-head { flex-wrap: wrap; }
+  .wc-page-head .section-head-actions { justify-content: flex-start; }
+  .wc-quick-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wc-field-from,
+  .wc-field-to { grid-column: span 2; }
+}
+
+/* 水链页 3D 点选：固定尺寸模态（不是全屏，不占页面布局） */
+.wc-pick-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.45);
+}
+.wc-pick-modal.hidden { display: none; }
+.wc-pick-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(1080px, 94vw);
+  height: min(720px, 86vh);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.wc-pick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 600;
+}
+.wc-pick-head button {
+  border: none;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  color: var(--text-2);
+}
+.wc-pick-viewer {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #fff;
+}
+/* Mol* Viewer.create 会插入一个内部 div；不给尺寸会按视口/默认值撑开 */
+.wc-pick-viewer > div { width: 100%; height: 100%; }
+
+/* 水链结果 3D：固定 620px 高，宽度 100%，不是全屏 */
+.wc-result-viewer {
+  position: relative;
+  width: 100%;
+  height: 620px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: #fff;
+}
+.wc-result-viewer > div { width: 100%; height: 100%; }
+
+/* 水链 existence 条的小图例：只做颜色说明，不抢视觉 */
+.wc-chain-legend { margin-top: 4px; }
+.wc-pick-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+}
+.wc-pick-foot .run-status { margin: 0; }
+@media (max-width: 640px) {
+  .wc-pick-panel { width: 94vw; }
+}
 
 .run-actions {
   display: flex;
@@ -1416,16 +1615,17 @@ tr.clickable { cursor: pointer; }
 
 .side-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin: 0 4px 14px;
 }
 .side-action {
-  padding: 6px 8px;
+  padding: 8px 10px;
   border: 1px dashed var(--border-strong);
   border-radius: 8px;
   color: var(--text-2);
-  font-size: 11.5px;
+  font-size: 13px;
+  font-weight: 600;
   text-align: center;
 }
 .side-action:hover {
@@ -1433,6 +1633,36 @@ tr.clickable { cursor: pointer; }
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
+}
+.side-action-load {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  color: #3730a3;
+}
+.side-action-load:hover {
+  background: #e0e7ff;
+  border-color: #3730a3;
+  color: #312e81;
+}
+.side-action-run {
+  background: #f0fdfa;
+  border-color: #99f6e4;
+  color: #0f766e;
+}
+.side-action-run:hover {
+  background: #ccfbf1;
+  border-color: #0f766e;
+  color: #115e59;
+}
+.side-action-chain {
+  background: #fff7ed;
+  border-color: #fed7aa;
+  color: #9a3412;
+}
+.side-action-chain:hover {
+  background: #ffedd5;
+  border-color: #9a3412;
+  color: #7c2d12;
 }
 .side-batch { margin-bottom: 10px; }
 .side-batch-head {

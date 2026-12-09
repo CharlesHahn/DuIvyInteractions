@@ -4,9 +4,11 @@
   var ENDPOINT = "/api/list?kind=structure&path=";
   var DATASET_ENDPOINT = "/api/list?path=";
   var DATASET_KIND_QUERY = "&kind=dataset";
-  var KIND_FILE = "file", KIND_DIR = "dir";
+  var KIND_FILE = "file", KIND_DIR = "dir", KIND_H5 = "h5";
   var TITLE_FILE = "select structure file";
   var TITLE_DIR = "select output folder";
+  var TITLE_H5 = "select water_chain.h5";
+  var H5_SUFFIX = ".h5";
   var NO_FOLDER_TEXT = "select a folder first";
   var SUFFIXES = [".tpr", ".xtc", ".trr", ".gro", ".pdb", ".dcd", ".nc",
     ".itp", ".psf", ".prmtop", ".parm7", ".mol2"];
@@ -73,22 +75,32 @@
     }
     return false;
   }
+  function isH5File(name) {
+    var lower = (name || "").toLowerCase();
+    return lower.length > H5_SUFFIX.length &&
+      lower.slice(-H5_SUFFIX.length) === H5_SUFFIX;
+  }
   function listUrl(path) {
-    if (state.kind === KIND_DIR) {
+    if (state.kind === KIND_DIR || state.kind === KIND_H5) {
       return DATASET_ENDPOINT + encodeURIComponent(path) + DATASET_KIND_QUERY;
     }
     return ENDPOINT + encodeURIComponent(path);
   }
   function applyMode() {
     var dir = state.kind === KIND_DIR;
-    if (titleEl) titleEl.textContent = dir ? TITLE_DIR : TITLE_FILE;
+    var title = dir ? TITLE_DIR
+      : (state.kind === KIND_H5 ? TITLE_H5 : TITLE_FILE);
+    if (titleEl) titleEl.textContent = title;
     if (useFolderBtn) useFolderBtn.classList.toggle("hidden", !dir);
   }
   function updateControls() {
     var dir = state.kind === KIND_DIR;
     upBtn.disabled = state.loading || !state.parent;
     goBtn.disabled = state.loading;
-    useBtn.disabled = state.loading || !isStructureFile(pathInput.value.trim());
+    var path = pathInput.value.trim();
+    var valid = state.kind === KIND_H5 ? isH5File(path)
+      : isStructureFile(path);
+    useBtn.disabled = state.loading || !valid;
     useBtn.classList.toggle("hidden", dir);
     if (useFolderBtn) {
       useFolderBtn.classList.toggle("hidden", !dir);
@@ -115,7 +127,9 @@
     });
     if (state.kind !== KIND_DIR) {
       (data.files || []).forEach(function (file) {
-        if (!isStructureFile(file.name)) return;
+        var allowed = state.kind === KIND_H5
+          ? isH5File(file.name) : isStructureFile(file.name);
+        if (!allowed) return;
         listEl.appendChild(row(ICONS.file, file.name, sizeText(file.size_kb),
           function () { pick(joinPath(state.path, file.name)); }));
       });
@@ -168,7 +182,8 @@
   }
   function open(options) {
     var opts = options || {};
-    var kind = opts.kind === KIND_DIR ? KIND_DIR : KIND_FILE;
+    var kind = opts.kind === KIND_DIR ? KIND_DIR
+      : (opts.kind === KIND_H5 ? KIND_H5 : KIND_FILE);
     var changed = kind !== state.kind;
     state.kind = kind;
     onPick = opts.onPick ? opts.onPick : null;

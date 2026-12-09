@@ -58,6 +58,29 @@ def build_parser() -> argparse.ArgumentParser:
                        help="mark hydrophobic pair-frames overlapping pi-stacking "
                             "(mark only, not remove; auto-runs pi_stacking if needed)")
 
+    # water-chain 子命令
+    wc_p = sub.add_parser(
+        "water-chain", help="compute per-frame shortest water chains")
+    wc_p.add_argument("-t", "--tpr", required=True, help="GROMACS topology file")
+    wc_p.add_argument("-f", "--xtc", required=True, help="trajectory file")
+    wc_p.add_argument("-o", "--output", required=True,
+                      help="output water_chain.h5")
+    wc_p.add_argument("--from", dest="from_sel", required=True,
+                      help="from endpoint selection")
+    wc_p.add_argument("--to", dest="to_sel", required=True,
+                      help="to endpoint selection")
+    wc_p.add_argument("--max-waters", type=int, default=8,
+                      help="maximum waters per chain, default 8")
+    wc_p.add_argument("--endpoint-mode", choices=["contact", "hbond"],
+                      default="contact", help="endpoint attachment mode")
+    wc_p.add_argument("--hbond-distance", type=float, default=2.5,
+                      help="H...O hydrogen-bond distance cutoff (A)")
+    wc_p.add_argument("--hbond-angle", type=float, default=120.0,
+                      help="D-H...A angle cutoff (degrees)")
+    wc_p.add_argument("--start", type=int, default=0, help="first frame")
+    wc_p.add_argument("--stop", type=int, default=None, help="stop frame (exclusive)")
+    wc_p.add_argument("--stride", type=int, default=1, help="frame stride")
+
     # web 子命令
     web_p = sub.add_parser("web", help="launch local web UI to explore h5 results")
     web_p.add_argument("--port", type=int, default=8888, help="listen port, default 8888 (auto-advance if taken)")
@@ -76,6 +99,42 @@ def build_parser() -> argparse.ArgumentParser:
     export_p.add_argument("-o", "--output", required=True, help="output directory (auto-created)")
 
     return parser
+
+
+def _run_water_chain(args) -> None:
+    """执行 water-chain 子命令并打印一行摘要。"""
+    from .analysis.water_chain import analyze_water_chain
+    from .io.h5 import RunMeta
+    from .io.water_chain import load_water_chain, save_water_chain
+    import MDAnalysis as mda
+
+    try:
+        universe = mda.Universe(args.tpr, args.xtc)
+        result = analyze_water_chain(
+            universe, args.from_sel, args.to_sel,
+            max_waters=args.max_waters, hbond_distance=args.hbond_distance,
+            hbond_angle=args.hbond_angle, endpoint_mode=args.endpoint_mode,
+            start=args.start, stop=args.stop, stride=args.stride)
+        output = os.path.abspath(args.output)
+        run = RunMeta(
+            topology=os.path.abspath(args.tpr),
+            trajectory=os.path.abspath(args.xtc), output=output,
+            ff="", strategy="water_chain",
+            select=(args.from_sel, args.to_sel), argv=tuple(sys.argv),
+            cwd=os.getcwd(),
+            created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+            dii_version=__version__)
+        save_water_chain(result, output, run=run)
+        saved = load_water_chain(output)
+    except Exception as error:
+        raise SystemExit(f"error: {error}") from None
+    summary = saved.summary
+    print(f"water-chain: {summary.n_frames} frames, "
+          f"occupancy {summary.occupancy:.3f}, "
+          f"mean n_waters {summary.mean_n_waters:.2f} -> {output}")
+    for row in saved.participation[:5]:
+        print(f"  water {row.residue_id}: frames={row.frames} "
+              f"fraction={row.fraction:.3f} max_run={row.max_run}")
 
 
 def _run_export(args) -> None:
@@ -387,6 +446,8 @@ def main():
         _run_web(args)
     elif args.command == "export":
         _run_export(args)
+    elif args.command == "water-chain":
+        _run_water_chain(args)
 
 
 if __name__ == "__main__":

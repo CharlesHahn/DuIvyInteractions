@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+{% block head %}<meta name="dii-structure-csp" content="1">{% endblock %}
+{# 服务端模式复用 filepick 弹窗；picker 模式走 /api/pick（见 water_chain.js） #}
+{% set wc_browse = browse | default(browse_mode | default("picker")) %}
+{% block main %}
+<div class="breadcrumb"><a href="/">overview</a> / <span>water chain</span></div>
+
+<div class="section-head wc-page-head">
+  <div>
+    <h1>water chain</h1>
+    <p class="muted">counts waters bridging the from/to selections per frame; inputs are read by path on the server.</p>
+  </div>
+  <div class="section-head-actions">
+    <button class="btn btn-sm" type="button" id="wcLoadH5">load water_chain.h5</button>
+    <span id="wcLoadStatus" class="run-status" role="status"></span>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>inputs</h2>
+  <div class="wc-run-grid">
+    <div class="run-field wc-field-topology">
+      <label for="wcTopology">topology</label>
+      <div class="run-input-row">
+        <input type="text" id="wcTopology" value="{{ current_topology | default('') }}" placeholder="/path/to/md.tpr" autocomplete="off">
+        <button class="btn btn-sm" type="button" id="wcBrowseTopology">browse…</button>
+      </div>
+    </div>
+    <div class="run-field wc-field-trajectory">
+      <label for="wcTrajectory">trajectory</label>
+      <div class="run-input-row">
+        <input type="text" id="wcTrajectory" value="{{ current_trajectory | default('') }}" placeholder="/path/to/md.xtc" autocomplete="off">
+        <button class="btn btn-sm" type="button" id="wcBrowseTrajectory">browse…</button>
+      </div>
+    </div>
+    <div class="run-field wc-field-output">
+      <label for="wcOutputDir">output directory (optional)</label>
+      <div class="run-input-row">
+        <input type="text" id="wcOutputDir" placeholder="blank = temporary file + download" autocomplete="off">
+        <button class="btn btn-sm" type="button" id="wcBrowseOutput">browse…</button>
+      </div>
+    </div>
+    <div class="wc-quick-row">
+    <div class="run-field wc-field-from">
+      <label for="wcFrom">from selection</label>
+      <div class="run-input-row">
+        <input type="text" id="wcFrom" value="{{ from_selection | default('') }}" placeholder='e.g. "resid 10:20 and protein"' autocomplete="off">
+        <button class="btn btn-sm" type="button" id="wcPickFromBtn">pick from 3D</button>
+      </div>
+    </div>
+    <div class="run-field wc-field-to">
+      <label for="wcTo">to selection</label>
+      <div class="run-input-row">
+        <input type="text" id="wcTo" value="{{ to_selection | default('') }}" placeholder='e.g. "resid 60:70 and protein"' autocomplete="off">
+        <button class="btn btn-sm" type="button" id="wcPickToBtn">pick to 3D</button>
+      </div>
+    </div>
+    <div class="run-field wc-field-max-waters">
+      <label for="wcMaxWaters">max waters</label>
+      <div class="run-input-row">
+        <input type="number" id="wcMaxWaters" value="{{ max_waters | default(8) }}" min="1" max="64" step="1">
+      </div>
+    </div>
+    <div class="run-field wc-field-start">
+      <label for="wcStart">start</label>
+      <div class="run-input-row">
+        <input type="number" id="wcStart" value="{{ start | default(0) }}" min="0" step="1">
+      </div>
+    </div>
+    <div class="run-field wc-field-stop">
+      <label for="wcStop" title="stop is exclusive">stop</label>
+      <div class="run-input-row">
+        <input type="number" id="wcStop" value="{{ stop | default(100) }}" min="0" step="1">
+      </div>
+    </div>
+    <div class="run-field wc-field-stride">
+      <label for="wcStride">step</label>
+      <div class="run-input-row">
+        <input type="number" id="wcStride" value="{{ stride | default(1) }}" min="1" step="1">
+      </div>
+    </div>
+    </div>
+  </div>
+  <p class="hint">from/to take MDAnalysis selection strings (same syntax as <code>dii --select</code>).</p>
+  <p class="hint">runs in background; progress below.</p>
+  <div class="wc-run-toolbar">
+    <button class="btn btn-primary" type="button" id="wcSubmit">run water chain</button>
+    <button class="btn" type="button" id="wcCancel" hidden>cancel</button>
+    <span id="wcStatus" class="run-status" role="status"></span>
+  </div>
+  <div class="wc-progress hidden" id="wcProgressWrap">
+    <progress id="wcProgress" max="100" value="0"></progress>
+    <span id="wcProgressText" class="wc-progress-text">0 / ? frames</span>
+  </div>
+</div>
+
+<div id="wcResult" class="hidden">
+  <div class="panel">
+    <h2>summary</h2>
+    <div class="meta-grid" id="wcSummary"></div>
+  </div>
+  <div class="panel">
+    <h2>chain length distribution</h2>
+    <div id="wcHistogram" class="chart wc-histogram"></div>
+  </div>
+  <div class="panel">
+    <h2>frames</h2>
+    <div class="table-wrap short" id="wcTable"></div>
+  </div>
+  <div class="panel">
+    <h2>waters per frame</h2>
+    <div id="wcChart" class="chart"></div>
+    <p><a class="btn btn-sm hidden" id="wcDownload" href="#" download>download water_chain.h5</a></p>
+    <p id="wcOutputPath" class="hint"></p>
+  </div>
+  <div class="panel">
+    <h2>conserved waters</h2>
+    <p class="hint">counts use the canonical shortest path; when multiple shortest paths exist, only that canonical path is counted.</p>
+    <div id="wcWaterStats" class="table-wrap short"></div>
+  </div>
+</div>
+
+<div id="wcResult3D" class="panel hidden">
+  <h2>3D water path</h2>
+  <p class="hint">use Mol* trajectory controls to change frame; waters are the shortest path for that frame.</p>
+  <div class="run-actions wc-path-mode">
+    <button class="btn btn-sm active" type="button" id="wcPathCanonical">canonical path</button>
+    <button class="btn btn-sm" type="button" id="wcPathUnion">all shortest</button>
+  </div>
+  <div id="wcResult3DStatus" class="run-status" role="status"></div>
+  <div id="wcResult3DViewer" class="wc-result-viewer"></div>
+  <div id="wcChainExistence" class="bars structure-existence" role="slider" tabindex="0"
+       aria-valuemin="0" aria-label="water chain frames"></div>
+  <div class="pt-legend wc-chain-legend">
+    <span class="pt-legend-item"><span class="pt-dot" style="background:#3c5488"></span>water chain</span>
+    <span class="pt-legend-item"><span class="pt-dot" style="background:var(--border)"></span>no path</span>
+  </div>
+</div>
+
+<div id="wcPickModal" class="wc-pick-modal hidden">
+  <div class="wc-pick-panel" role="dialog" aria-modal="true">
+    <div class="wc-pick-head">
+      <span id="wcPickTitle">pick from residue</span>
+      <button type="button" id="wcPickClose">×</button>
+    </div>
+    <div id="wcViewer" class="wc-pick-viewer"></div>
+    <div class="wc-pick-foot">
+      <span id="wcPickStatus" class="run-status"></span>
+      <button type="button" class="btn btn-sm btn-primary" id="wcPickUse" disabled>use this residue</button>
+      <button type="button" class="btn btn-sm" id="wcPickCancel">cancel</button>
+    </div>
+  </div>
+</div>
+
+{% if wc_browse == "server" %}
+{% include "_filepick_modal.html" %}
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<link rel="stylesheet" href="/static/vendor/molstar.css">
+<script src="/static/vendor/molstar.js" data-once></script>
+<script src="/static/plotly-basic.min.js" data-once></script>
+{% if wc_browse == "server" %}<script src="/static/filepick.js"></script>{% endif %}
+<script src="/static/water_chain_pick.js"></script>
+<script src="/static/water_chain_view.js"></script>
+<script src="/static/water_chain.js"></script>
+{% endblock %}
