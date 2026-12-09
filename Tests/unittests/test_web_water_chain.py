@@ -34,7 +34,7 @@ def _result():
     frame = WaterChainFrame(
         frame=0, time=0.0, n_waters=2, connected=True,
         n_shortest_paths=1, path=(10, 11), min_hbond_distance=1.9,
-        mean_hbond_angle=150.0)
+        mean_hbond_angle=150.0, path_union=(10, 11))
     summary = WaterChainSummary(
         n_frames=1, occupancy=1.0, disconnected_fraction=0.0,
         mean_n_waters=2.0, n_waters_histogram=(0, 0, 1, 0, 0, 0, 0, 0, 0),
@@ -131,6 +131,9 @@ def test_post_water_chain_success_and_download(tmp_path, monkeypatch):
     assert data["summary"]["n_waters_histogram"][2] == 1
     assert data["frames"][0]["path"] == [10, 11]
     assert data["frames"][0]["max_waters_exceeded"] is False
+    assert data["frames"][0]["path_union"] == [10, 11]
+    assert data["frame_paths_union"] == {
+        "0": ["chain A and resi 11", "chain A and resi 12"]}
     assert data["from_selectors"] == ["chain A and resi 1"]
     assert data["to_selectors"] == ["chain A and resi 2"]
     assert data["frame_paths"] == {
@@ -743,3 +746,20 @@ def test_picker_supports_h5_file_kind():
         ("HDF5", "*.h5"), ("All files", "*")]
     script = picker._file_script("h5")
     assert "HDF5" in script and "*.h5" in script
+
+
+def test_frame_paths_union_uses_union_not_canonical(monkeypatch):
+    universe = _FakeUniverse()
+    frame = WaterChainFrame(
+        0, 0.0, 1, True, 1, (10,), 1.9, 150.0, path_union=(10, 11))
+    saved = WaterChainResult(
+        query=_result().query, frames=(frame,), summary=_result().summary)
+    monkeypatch.setattr(web_app, "cached_chains",
+                        lambda value: {index: "A" for index in range(12)})
+    payload = web_app._water_chain_payload(
+        universe, saved, "/tmp/water_chain.h5",
+        "/download/water-chain/token")
+    assert payload["frame_paths"]["0"] == ["chain A and resi 11"]
+    assert payload["frame_paths_union"]["0"] == [
+        "chain A and resi 11", "chain A and resi 12"]
+    assert payload["frames"][0]["path_union"] == [10, 11]

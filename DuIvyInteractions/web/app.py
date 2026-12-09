@@ -23,6 +23,7 @@ from typing import (
     Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple)
 from urllib.parse import parse_qs, quote
 
+import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
@@ -56,7 +57,9 @@ from ..visualizers.data import (
     TABLE_PAGE_SIZE, _columns, _table_rows, _units, csv_safe_cell,
     merge_batches, pair_csv_table)
 from ..visualizers.structure import (
-    alignment_errors, cached_cif, cached_cif_gzip, cached_chains,
+    CIF_ATOM_SITE_COLUMNS, CIF_BLOCK, CIF_END, CIF_LOOP,
+    _cif_atom_row, _entity_ids, alignment_errors, cached_cif,
+    cached_cif_gzip, cached_chains, cached_classes,
     interaction_expressions, load_universe, preview_cif,
     structure_fingerprint,
 )
@@ -139,6 +142,7 @@ WATER_CHAIN_DOWNLOAD_NAME = "water_chain.h5"
 WATER_CHAIN_PREVIEW_LIMIT = 2
 WATER_CHAIN_PREVIEW_MEDIA_TYPE = "chemical/x-mmcif"
 WATER_CHAIN_CIF_LIMIT = 2
+WATER_CHAIN_FRAME_CIF_LIMIT = 8
 WATER_CHAIN_ENDPOINT_MODE = "hbond"
 _VIEW_CACHE_LOCK = threading.Lock()
 _HOTSPOT_CACHE: "OrderedDict[Any, Any]" = OrderedDict()
@@ -227,6 +231,8 @@ def create_app(token: str = "", browse_mode: str = "picker", root: str = "",
                              "water_chain_preview_lock": threading.RLock(),
                              "water_chain_cifs": OrderedDict(),
                              "water_chain_cif_lock": threading.RLock(),
+                             "water_chain_frame_cifs": OrderedDict(),
+                             "water_chain_frame_cif_lock": threading.RLock(),
                              "browse_mode": browse_mode,
                              "root": root,
                              "jobs": manager}
@@ -664,6 +670,23 @@ def _register_water_chain_api(app: FastAPI, state: Dict[str, Any],
             return _water_chain_error("preview not found", 404)
         return _water_chain_preview_response(request, text)
 
+    @app.get("/api/water-chain/frame/{task_id}/{result_index}",
+             response_model=None)
+    def water_chain_frame_cif(task_id: str, result_index: int,
+                              mode: str = "canonical") -> Response:
+        task = _water_chain_done_task(state, task_id)
+        if isinstance(task, Response):
+            return task
+        if mode not in ("canonical", "union"):
+            return _water_chain_error(
+                "mode must be canonical or union", 400)
+        frames = (task.get("payload") or {}).get("frames") or []
+        if result_index < 0 or result_index >= len(frames):
+            return _water_chain_error("frame result index not found", 404)
+        text = _water_chain_frame_cif(
+            state, task, result_index, mode)
+        return Response(text, media_type=WATER_CHAIN_PREVIEW_MEDIA_TYPE)
+
     @app.post("/api/water-chain/load", response_model=None)
     async def load_water_chain_task(request: Request) -> Response:
         body = await request.body()
@@ -776,6 +799,10 @@ def _water_chain_payload(universe: Any, saved: Any, path: str,
         "frame_paths": {
             str(frame.frame): _water_chain_selectors(universe, frame.path)
             for frame in saved.frames},
+        "frame_paths_union": {
+            str(frame.frame): _water_chain_selectors(
+                universe, frame.path_union)
+            for frame in saved.frames},
         "water_participation": _water_chain_participation_payload(
             universe, saved.participation),
         "output_path": os.path.abspath(path),
@@ -830,6 +857,160 @@ def _water_chain_record_paths(root: str, record: Any) -> Tuple[Path, Path]:
                 f"{label} is not readable: {path}", 400)
         paths.append(path)
     return paths[0], paths[1]
+
+
+def _water_chain_frame_cif(state: Dict[str, Any], task: Dict[str, Any],
+                           result_index: int, mode: str) -> str:
+    key = (task["id"], int(result_index), mode)
+    with _water_chain_frame_cif_lock(state):
+        cache = _water_chain_frame_cifs(state)
+        text = cache.get(key)
+        if text is not None:
+            cache.move_to_end(key)
+            return text
+    frame = task["payload"]["frames"][result_index]
+    universe = _open_water_chain_result_universe(
+        task["topology"], task["trajectory"])
+    text = _build_water_chain_frame_cif(
+        universe, task["payload"]["query"], frame, mode)
+    with _water_chain_frame_cif_lock(state):
+        cache = _water_chain_frame_cifs(state)
+        cache[key] = text
+        cache.move_to_end(key)
+        while len(cache) > WATER_CHAIN_FRAME_CIF_LIMIT:
+            cache.popitem(last=False)
+    return text
+
+
+def _water_chain_frame_cif_lock(state: Dict[str, Any]) -> Any:
+    lock = state.get("water_chain_frame_cif_lock")
+    if lock is None:
+        lock = threading.RLock()
+        state["water_chain_frame_cif_lock"] = lock
+    return lock
+
+
+def _water_chain_frame_cifs(state: Dict[str, Any]) -> OrderedDict:
+    return state.setdefault("water_chain_frame_cifs", OrderedDict())
+
+
+def _build_water_chain_frame_cif(universe: Any, query: Dict[str, Any],
+                                 frame: Dict[str, Any], mode: str) -> str:
+    from MDAnalysis.lib.distances import minimize_vectors
+
+    universe.trajectory[int(frame["frame"])]
+    positions = universe.atoms.positions
+    box = universe.dimensions
+    from_ids = [int(value) for value in query.get("from_residue_ids", [])]
+    to_ids = [int(value) for value in query.get("to_residue_ids", [])]
+    from_center = _residue_center(universe, from_ids, positions)
+    to_center = _residue_center(universe, to_ids, positions)
+    water_ids = ([int(value) for value in frame.get("path", [])]
+                 if mode == "canonical"
+                 else [int(value) for value in frame.get("path_union", [])])
+    shifted = _unwrapped_water_positions(
+        universe, water_ids, mode, from_center, to_center, positions, box,
+        minimize_vectors)
+    order = []
+    seen = set()
+    for residue_id in from_ids + to_ids + water_ids:
+        if residue_id in seen:
+            continue
+        seen.add(residue_id)
+        order.append(residue_id)
+    chains = cached_chains(universe)
+    classes = cached_classes(universe)
+    entities = _entity_ids(chains, classes)
+    rows = []
+    serial = 1
+    for residue_id in order:
+        try:
+            residue = universe.residues[residue_id]
+        except (IndexError, KeyError, TypeError):
+            continue
+        chain = chains.get(residue_id, "")
+        entity = entities.get((chain, classes.get(residue_id, "non-polymer")),
+                              1)
+        for atom in residue.atoms:
+            xyz = shifted.get(int(atom.index), positions[atom.index])
+            rows.append(_cif_atom_row(universe, serial, int(atom.index),
+                                      chain, entity, xyz))
+            serial += 1
+    header = [CIF_BLOCK, CIF_END, CIF_LOOP]
+    header += list(CIF_ATOM_SITE_COLUMNS)
+    return "\n".join(header + rows + [CIF_END]) + "\n"
+
+
+def _residue_center(universe: Any, residue_ids: Sequence[int],
+                    positions: Any) -> Any:
+    indices = []
+    for residue_id in residue_ids:
+        try:
+            indices.extend(int(atom.index) for atom in
+                           universe.residues[int(residue_id)].atoms)
+        except (IndexError, KeyError, TypeError):
+            continue
+    return positions[indices].mean(axis=0) if indices else None
+
+
+def _unwrapped_water_positions(
+        universe: Any, water_ids: Sequence[int], mode: str,
+        from_center: Any, to_center: Any, positions: Any, box: Any,
+        minimizer: Any) -> Dict[int, Any]:
+    shifted: Dict[int, Any] = {}
+    if box is None or np.allclose(np.asarray(box)[:3], 0) or not water_ids:
+        return shifted
+    previous = from_center
+    for residue_id in water_ids:
+        try:
+            residue = universe.residues[int(residue_id)]
+        except (IndexError, KeyError, TypeError):
+            continue
+        oxygen = _residue_oxygen(residue)
+        if oxygen is None:
+            continue
+        raw = positions[int(oxygen.index)]
+        if mode == "union":
+            anchor = _nearest_center(raw, from_center, to_center, box,
+                                     minimizer)
+        else:
+            anchor = previous if previous is not None else from_center
+        unwrapped = _nearest_image(anchor, raw, box, minimizer)
+        if unwrapped is None:
+            unwrapped = raw
+        translation = unwrapped - raw
+        for atom in residue.atoms:
+            shifted[int(atom.index)] = positions[int(atom.index)] + translation
+        previous = unwrapped
+    return shifted
+
+
+def _residue_oxygen(residue: Any) -> Any:
+    for atom in residue.atoms:
+        element = str(getattr(atom, "element", "") or "").upper()
+        name = str(atom.name).upper()
+        if element == "O" or name in ("OW", "OH2", "OT1", "O", "O1"):
+            return atom
+    return next(iter(residue.atoms), None)
+
+
+def _nearest_center(point: Any, first: Any, second: Any, box: Any,
+                    minimizer: Any) -> Any:
+    candidates = [center for center in (first, second) if center is not None]
+    if not candidates:
+        return point
+    def distance(center: Any) -> float:
+        vector = np.asarray(center - point, dtype=np.float64).reshape(1, 3)
+        return float(np.linalg.norm(minimizer(vector, box)[0]))
+    return min(candidates, key=distance)
+
+
+def _nearest_image(reference: Any, point: Any, box: Any,
+                   minimizer: Any) -> Any:
+    if reference is None:
+        return point
+    vector = np.asarray(reference - point, dtype=np.float64).reshape(1, 3)
+    return reference - minimizer(vector, box)[0]
 
 
 def _water_chain_done_task(state: Dict[str, Any],
@@ -1202,6 +1383,7 @@ def _water_chain_frame(frame: Any) -> Dict[str, Any]:
         "n_waters": int(frame.n_waters), "connected": bool(frame.connected),
         "n_shortest_paths": int(frame.n_shortest_paths),
         "path": [int(value) for value in frame.path],
+        "path_union": [int(value) for value in frame.path_union],
         "max_waters_exceeded": bool(frame.max_waters_exceeded),
         "path_count_capped": bool(frame.path_count_capped)}
 

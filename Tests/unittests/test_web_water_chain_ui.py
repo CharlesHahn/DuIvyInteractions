@@ -134,6 +134,9 @@ class TestWaterChainTemplate:
                                 ("wcStatus", "span"),
                                 ("wcWaterStats", "div"),
                                 ("wcSummary", "div"), ("wcTable", "div"),
+                                ("wcHistogram", "div"),
+                                ("wcPathCanonical", "button"),
+                                ("wcPathUnion", "button"),
                                 ("wcChart", "div"), ("wcDownload", "a"),
                                 ("wcProgress", "progress"),
                                 ("wcProgressWrap", "div"),
@@ -366,6 +369,7 @@ class TestWaterChainScript:
         mount = _function_body("mountResult3D")
         assert "water_participation: status.water_participation || []" in mount
         assert "frames: status.frames || []" in mount
+        assert "frame_paths_union: status.frame_paths_union || {}" in mount
 
     def test_no_document_keydown_or_innerhtml(self):
         text = WC_JS.read_text(encoding="utf-8")
@@ -560,6 +564,62 @@ class TestWaterChainPicker:
         assert 'useFolderBtn.classList.toggle("hidden", !dir)' in text
         # 结构文件模式保持原逻辑
         assert "isStructureFile(file.name)" in text
+
+    def test_histogram_panel_and_path_mode_markup(self, env):
+        html = _render(env)
+        histogram = _element(html, "div", "wcHistogram")
+        assert "wc-histogram" in histogram
+        assert "chain length distribution" in html
+        canonical = _element(html, "button", "wcPathCanonical")
+        union = _element(html, "button", "wcPathUnion")
+        assert "active" in canonical
+        assert "active" not in union
+        assert "canonical path" in html
+        assert "all shortest" in html
+        css = APP_CSS.read_text(encoding="utf-8")
+        assert ".wc-histogram { min-height: 220px; }" in css
+        assert ".wc-path-mode .btn.active" in css
+
+    def test_histogram_plotly_bar_and_fallback(self):
+        text = WC_JS.read_text(encoding="utf-8")
+        for token in ("HISTOGRAM_HEIGHT = 220", "function histogramCounts",
+                      "function renderHistogram", 'type: "bar"',
+                      'xaxis: { title: "n_waters" }',
+                      'yaxis: { title: "frames" }',
+                      "height: HISTOGRAM_HEIGHT",
+                      '"no chain length data"',
+                      'join(", ")'):
+            assert token in text, token
+        assert "renderHistogram(result.summary || {})" in text
+        summary = text[text.index("var SUMMARY_FIELDS"):]
+        summary = summary[:summary.index("];")]
+        assert "n_waters_histogram" not in summary
+
+    def test_path_mode_switch_uses_union_selectors(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        for token in ("frame_paths_union", "framePathsUnion",
+                      "var pathMode = \"canonical\"",
+                      "function frameSelectors",
+                      "function setPathMode",
+                      "function updatePathModeButtons",
+                      "wcPathCanonical", "wcPathUnion",
+                      "union of", "no all-shortest union data"):
+            assert token in text, token
+        mount = _view_function("mount")
+        assert "framePathsUnion = opts.frame_paths_union || {};" in mount
+        assert 'pathMode = "canonical";' in mount
+        select = _view_function("frameSelection")
+        assert "var all = frameSelectors(frame);" in select
+        render = _view_function("renderPathForFrame")
+        assert "var index = resultIndexForFrame(frame);" in render
+        assert "loadOverlay(index)" in render
+        assert "if (unionMode) return null;" in _view_function(
+            "buildOverlayLayers")
+        frame_select = _view_function("frameSelectors")
+        assert "framePathsUnion[String(frame)]" in frame_select
+        union_js = _view_function("setPathMode")
+        assert 'pathMode = next;' in union_js
+        assert "renderPathForFrame(frame" in union_js
 
     def test_conserved_waters_canonical_hint(self, env):
         html = _render(env)
@@ -920,9 +980,9 @@ class TestWaterChainViewScript:
 
     def test_cartoon_ligand_and_frequency_styling(self):
         text = WC_VIEW_JS.read_text(encoding="utf-8")
-        for token in ('buildStaticLayer("polymer", "wc-polymer"',
+        for token in ('"wc-polymer"',
                       "{ type: CARTOON_TYPE }",
-                      'buildStaticLayer("ligand", "wc-ligand"',
+                      '"wc-ligand"',
                       "ENDPOINT_SIZE = 0.30", "LIGAND_SIZE = 0.28",
                       "function stickParams(fraction)",
                       "sizeFactor: 0.20 + 0.12 * value",
@@ -969,12 +1029,13 @@ class TestWaterChainViewScript:
         text = WC_VIEW_JS.read_text(encoding="utf-8")
         assert '"wc-water-" + index' in text
         assert "stickParams(participation[selector])" in text
-        assert "waterRefs.push(info.ref)" in text
+        assert "refs.push(info.ref)" in text
         assert "waterLoci.push(loci)" in text
-        body = _view_function("renderPathForFrame")
-        assert "MAX_LABELED" in body
-        assert "buildWaterLayers(selectors, seq)" in body
-        assert "drawPathLines(locations)" in body
+        assert "MAX_LABELED" in _view_function("frameSelection")
+        overlay = _view_function("buildOverlayLayers")
+        assert ("buildWaterLayers(rootRef, root, selection.selectors, seq,"
+                in overlay)
+        assert "drawPathLines(locations)" in overlay
 
     def test_chain_existence_bar_rendering(self):
         text = WC_VIEW_JS.read_text(encoding="utf-8")
@@ -1015,6 +1076,37 @@ class TestWaterChainViewScript:
         mount = _view_function("mount")
         assert "frames = opts.frames || [];" in mount
         assert "renderExistence();" in mount
+
+    def test_frame_overlay_loading_and_fallback(self):
+        text = WC_VIEW_JS.read_text(encoding="utf-8")
+        for token in ('FRAME_URL = "/api/water-chain/frame/"',
+                      "function loadOverlay", '?mode=" + pathMode',
+                      'viewer.loadStructureFromUrl(cifUrl, "mmcif")',
+                      "function waitForOverlay", "waitForOverlay(before)",
+                      "function clearEntryComponents",
+                      "hierarchy.remove([entry], true)",
+                      "function buildOverlayLayers",
+                      "function buildMainFallback",
+                      "overlay failed —",
+                      "function resultIndexForFrame",
+                      "entryRef(entry)", "entryRoot(entry)"):
+            assert token in text, token
+        render = _view_function("renderPathForFrame")
+        assert "var index = resultIndexForFrame(frame);" in render
+        assert "not sampled in result" in render
+        assert "buildMainFallback(frame, seq, hint)" in render
+        assert "buildOverlayLayers(frame, seq, hint)" in render
+        overlay = _view_function("buildOverlayLayers")
+        assert ("buildWaterLayers(rootRef, root, selection.selectors, seq,"
+                in overlay)
+        assert "if (unionMode) return null;" in overlay
+        fallback = _view_function("buildMainFallback")
+        assert "fallbackRefs" in fallback
+        assert ("setPathStatus(frame, selection, unionMode, hint, true)"
+                in fallback)
+        cleanup = _view_function("clearPathLayers")
+        assert "hierarchy.remove([entry], true)" in cleanup
+        assert "fallbackRefs" in cleanup
 
     def test_initial_frame_prefers_first_path(self):
         body = _view_function("framesWithPaths")

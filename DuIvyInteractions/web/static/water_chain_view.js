@@ -5,6 +5,7 @@
 (function () {
   "use strict";
   var RESULT_URL = "/api/water-chain/result/";
+  var FRAME_URL = "/api/water-chain/frame/";
   var MODEL_KIND = "model-data";
   var TOPOLOGY_FORMAT = "mmcif";
   var TRAJECTORY_FORMAT = "xtc";
@@ -42,16 +43,23 @@
   var host = document.getElementById("wcResult3DViewer");
   var statusEl = document.getElementById("wcResult3DStatus");
   var existenceEl = document.getElementById("wcChainExistence");
+  var canonicalBtn = document.getElementById("wcPathCanonical");
+  var unionBtn = document.getElementById("wcPathUnion");
   if (!panel || !host || !statusEl) return;
 
   var viewer = null;
+  var overlayEntry = null;
+  var overlayRefs = [];
+  var fallbackRefs = [];
   var task = "";
   var fromSelectors = [];
   var toSelectors = [];
   var fromLoci = null;
   var toLoci = null;
   var framePaths = {};
+  var framePathsUnion = {};
   var frames = [];
+  var pathMode = "canonical";
   var participation = {};
   var waterRefs = [];
   var waterLoci = [];
@@ -81,23 +89,24 @@
     return null;
   }
 
-  function structureRef() {
-    var entries = structures();
-    if (!entries.length) return null;
-    return refOf(entries[0].transform || entries[0].cell);
+  function entryRef(entry) {
+    if (!entry) return null;
+    return refOf(entry.transform || entry.cell);
   }
 
-  function rootStructure() {
-    var entries = structures();
-    var entry = entries.length ? entries[0] : null;
+  function entryRoot(entry) {
     var cell = entry && entry.model && entry.model.cell;
     return cell && cell.obj ? cell.obj.data : null;
   }
 
-  /* 组件 Loci → 主结构上的 root Loci（测量要求落在主结构） */
-  function componentLoci(component) {
+  function mainEntry() {
+    var entries = structures();
+    return entries.length ? entries[0] : null;
+  }
+
+  /* 组件 Loci → 指定结构上的 root Loci（测量要求在同一个 root 上） */
+  function componentLoci(component, root) {
     var structure = component && component.data;
-    var root = rootStructure();
     if (!structure || !root) return null;
     try {
       var Loci = window.molstar.lib.structure.StructureElement.Loci;
@@ -189,8 +198,8 @@
     }).join(" or ");
   }
 
-  function buildScriptLayer(expression, tag, params) {
-    if (!expression) return Promise.resolve(null);
+  function buildScriptLayer(rootRef, expression, tag, params) {
+    if (!rootRef || !expression) return Promise.resolve(null);
     var builders = viewer.plugin.builders.structure;
     var spec = {
       type: {
@@ -201,7 +210,7 @@
       label: tag
     };
     return Promise.resolve(
-      builders.tryCreateComponent(structureRef(), spec, tag)
+      builders.tryCreateComponent(rootRef, spec, tag)
     ).then(function (component) {
       if (!component) return null;
       return Promise.resolve(
@@ -216,10 +225,11 @@
     });
   }
 
-  function buildStaticLayer(keyword, label, params) {
+  function buildStaticLayer(rootRef, keyword, label, params) {
+    if (!rootRef) return Promise.resolve(null);
     var builders = viewer.plugin.builders.structure;
     return Promise.resolve(
-      builders.tryCreateComponentStatic(structureRef(), keyword,
+      builders.tryCreateComponentStatic(rootRef, keyword,
         { label: label })
     ).then(function (component) {
       if (!component) return null;
@@ -235,12 +245,15 @@
     });
   }
 
-  function buildSelectorLayer(selectors, tag, params) {
+  function buildSelectorLayer(rootRef, root, selectors, tag, params, refs) {
     var expression = unionExpression(selectors);
-    if (!expression) return Promise.resolve(null);
-    return buildScriptLayer(expression, tag, params).then(function (info) {
-      return info ? componentLoci(info.component) : null;
-    });
+    if (!rootRef || !expression) return Promise.resolve(null);
+    return buildScriptLayer(rootRef, expression, tag, params)
+      .then(function (info) {
+        if (!info) return null;
+        if (refs) refs.push(info.ref);
+        return componentLoci(info.component, root);
+      });
   }
 
   function addDistance(first, second, text) {
@@ -275,43 +288,58 @@
   }
 
   function clearPathLayers() {
-    var refs = waterRefs;
+    var entry = overlayEntry;
+    overlayEntry = null;
+    var stale = fallbackRefs;
+    fallbackRefs = [];
     var cells = measurements;
-    waterRefs = [];
-    waterLoci = [];
     measurements = [];
-    var builder;
+    waterRefs = [];
+    overlayRefs = [];
+    waterLoci = [];
+    fromLoci = null;
+    toLoci = null;
     if (!viewer || !viewer.plugin) return Promise.resolve();
-    builder = viewer.plugin.state.data.build();
+    if (entry) {
+      try {
+        viewer.plugin.managers.structure.hierarchy.remove([entry], true);
+      } catch (error) {
+        console.warn("[dii] water-chain overlay remove failed", error);
+      }
+    }
+    var builder = viewer.plugin.state.data.build();
     var removed = 0;
-    for (var i = 0; i < refs.length; i++) {
-      if (!refs[i]) continue;
-      builder.delete(refs[i]);
+    for (var i = 0; i < stale.length; i++) {
+      if (!stale[i]) continue;
+      builder.delete(stale[i]);
       removed += 1;
     }
-    if (!removed && !cells.length) return Promise.resolve();
-    return Promise.resolve(builder.commit({ canUndo: false })).then(function () {
+    var cleanup = removed
+      ? Promise.resolve(builder.commit({ canUndo: false }))
+        .catch(function (error) {
+          console.warn("[dii] water-chain fallback cleanup failed", error);
+        })
+      : Promise.resolve();
+    return cleanup.then(function () {
       return deleteMeasurementCells(cells);
-    }).catch(function (error) {
-      console.warn("[dii] water-chain path cleanup failed", error);
     });
   }
 
-  /* 逐水组件：每个 selector 一层，颜色按 participation.fraction 插值 */
-  function buildWaterLayers(selectors, seq) {
+  /* 逐水组件：每个 selector 一层，频率用粗细/透明度表达 */
+  function buildWaterLayers(rootRef, root, selectors, seq, refs) {
     var locations = [];
     var chain = Promise.resolve();
     selectors.forEach(function (selector, index) {
       chain = chain.then(function () {
-        return buildScriptLayer(selector, "wc-water-" + index,
+        return buildScriptLayer(rootRef, selector, "wc-water-" + index,
           stickParams(participation[selector])).then(function (info) {
           if (!info) return;
           if (seq !== pathSeq) {
             deleteComponent(info.ref);
             return;
           }
-          waterRefs.push(info.ref);
-          var loci = componentLoci(info.component);
+          if (refs) refs.push(info.ref);
+          var loci = componentLoci(info.component, root);
           if (loci) {
             waterLoci.push(loci);
             locations.push(loci);
@@ -526,25 +554,238 @@
     return frames;
   }
 
-  function renderPathForFrame(frame, hint) {
-    var seq = ++pathSeq;
-    var all = framePaths[String(frame)] || [];
+  function updatePathModeButtons() {
+    if (canonicalBtn) {
+      canonicalBtn.classList.toggle("active", pathMode === "canonical");
+    }
+    if (unionBtn) {
+      unionBtn.classList.toggle("active", pathMode === "union");
+    }
+  }
+
+  function frameSelectors(frame) {
+    if (pathMode === "union") {
+      return framePathsUnion[String(frame)] || [];
+    }
+    return framePaths[String(frame)] || [];
+  }
+
+  function setPathMode(mode) {
+    var next = mode === "union" ? "union" : "canonical";
+    if (next === pathMode) return;
+    pathMode = next;
+    updatePathModeButtons();
+    var frame = currentFrameIndex();
+    if (frame === null) frame = lastFrame >= 0 ? lastFrame : 0;
+    renderPathForFrame(frame, "");
+  }
+
+  function frameSelection(frame) {
+    var all = frameSelectors(frame);
     var truncated = all.length > MAX_LABELED;
-    var selectors = truncated ? all.slice(0, MAX_LABELED) : all.slice();
-    return clearPathLayers().then(function () {
-      return buildWaterLayers(selectors, seq);
+    return {
+      all: all,
+      truncated: truncated,
+      selectors: truncated ? all.slice(0, MAX_LABELED) : all.slice()
+    };
+  }
+
+  function setPathStatus(frame, selection, unionMode, hint, overlayFailed) {
+    var text;
+    if (unionMode) {
+      text = selection.selectors.length
+        ? "frame " + frame + " · union of " + selection.selectors.length +
+          " waters"
+        : "frame " + frame + " · no all-shortest union data";
+    } else {
+      text = selection.selectors.length
+        ? "frame " + frame + " · " + selection.selectors.length + " waters"
+        : "frame " + frame + " · no water path";
+    }
+    if (selection.truncated) {
+      text += " (showing first " + MAX_LABELED + " of " +
+        selection.all.length + ")";
+    }
+    if (overlayFailed) text = "overlay failed — " + text;
+    if (hint) text += " — " + hint;
+    setStatus(text, false);
+  }
+
+  function waitForOverlay(previousCount) {
+    var waited = 0;
+    return new Promise(function (resolve, reject) {
+      (function poll() {
+        var entries = structures();
+        if (entries.length > previousCount) {
+          return resolve(entries[entries.length - 1]);
+        }
+        if (waited >= STRUCTURE_WAIT_TIMEOUT_MS) {
+          return reject(new Error("overlay did not load after " +
+            STRUCTURE_WAIT_TIMEOUT_MS + "ms"));
+        }
+        waited += STRUCTURE_WAIT_INTERVAL_MS;
+        setTimeout(poll, STRUCTURE_WAIT_INTERVAL_MS);
+      })();
+    });
+  }
+
+  /* overlay 的默认 auto 表示可能晚一拍出现：短轮询后再删 */
+  function clearEntryComponents(entry) {
+    var waited = 0;
+    return new Promise(function (resolve) {
+      (function poll() {
+        var components = entry && entry.components ? entry.components : [];
+        if (components.length || waited >= STRUCTURE_WAIT_TIMEOUT_MS) {
+          var builder = viewer.plugin.state.data.build();
+          var removed = 0;
+          for (var i = 0; i < components.length; i++) {
+            var ref = refOf(components[i].cell);
+            if (!ref) continue;
+            builder.delete(ref);
+            removed += 1;
+          }
+          if (!removed) return resolve();
+          return resolve(Promise.resolve(builder.commit({ canUndo: false }))
+            .catch(function (error) {
+              console.warn("[dii] water-chain overlay default cleanup failed",
+                error);
+            }));
+        }
+        waited += STRUCTURE_WAIT_INTERVAL_MS;
+        setTimeout(poll, STRUCTURE_WAIT_INTERVAL_MS);
+      })();
+    });
+  }
+
+  /* overlay CIF：端点 + 当前帧 path/union 水，坐标已 PBC 展开 */
+  function loadOverlay(resultIndex) {
+    var seq = pathSeq;
+    var url = FRAME_URL + encodeURIComponent(task) + "/" + resultIndex +
+      "?mode=" + pathMode;
+    var before = structures().length;
+    setStatus("loading frame overlay…", false);
+    return fetch(url).then(function (resp) {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.text().then(function (body) {
+        try {
+          var data = JSON.parse(body);
+          if (data && data.cif_url) return String(data.cif_url);
+        } catch (error) {
+          /* 端点直接返回 CIF 文本时仍用原始 URL */
+        }
+        return url;
+      });
+    }).then(function (cifUrl) {
+      return viewer.loadStructureFromUrl(cifUrl, "mmcif");
+    }).then(function () {
+      return waitForOverlay(before);
+    }).then(function (entry) {
+      if (seq !== pathSeq) {
+        try {
+          viewer.plugin.managers.structure.hierarchy.remove([entry], true);
+        } catch (error) {
+          /* 旧帧的 overlay 丢弃即可 */
+        }
+        return false;
+      }
+      overlayEntry = entry;
+      return clearEntryComponents(entry);
+    }).then(function () {
+      overlayRefs = [];
+      return true;
+    }).catch(function (error) {
+      console.warn("[dii] water-chain overlay failed", error);
+      overlayEntry = null;
+      return false;
+    });
+  }
+
+  function buildOverlayLayers(frame, seq, hint) {
+    var selection = frameSelection(frame);
+    var entry = overlayEntry;
+    var rootRef = entryRef(entry);
+    var root = entryRoot(entry);
+    var unionMode = pathMode === "union";
+    if (!rootRef || !root) {
+      setStatus("overlay unavailable", true);
+      return null;
+    }
+    fromLoci = null;
+    toLoci = null;
+    var chain = Promise.resolve();
+    chain = chain.then(function () {
+      return buildSelectorLayer(rootRef, root, fromSelectors,
+        "wc-overlay-from", plainStickParams(ENDPOINT_SIZE), overlayRefs);
+    }).then(function (loci) {
+      fromLoci = loci;
+      return buildSelectorLayer(rootRef, root, toSelectors,
+        "wc-overlay-to", plainStickParams(ENDPOINT_SIZE), overlayRefs);
+    }).then(function (loci) {
+      toLoci = loci;
+      return buildWaterLayers(rootRef, root, selection.selectors, seq,
+        overlayRefs);
     }).then(function (locations) {
       if (seq !== pathSeq) return null;
+      if (unionMode) return null;
       return drawPathLines(locations);
     }).then(function () {
       if (seq !== pathSeq) return;
-      var text = selectors.length
-        ? "frame " + frame + " · " + selectors.length + " waters"
-        : "frame " + frame + " · no water path";
-      if (truncated) {
-        text += " (showing first " + MAX_LABELED + " of " + all.length + ")";
+      setPathStatus(frame, selection, unionMode, hint, false);
+    });
+    return chain;
+  }
+
+  /* overlay 失败时回退：端点/水路径仍在主结构上建（保留原有能力） */
+  function buildMainFallback(frame, seq, hint) {
+    var selection = frameSelection(frame);
+    var entry = mainEntry();
+    var rootRef = entryRef(entry);
+    var root = entryRoot(entry);
+    var unionMode = pathMode === "union";
+    if (!rootRef || !root) {
+      setStatus("3D path unavailable", true);
+      return null;
+    }
+    fromLoci = null;
+    toLoci = null;
+    fallbackRefs = [];
+    var chain = Promise.resolve();
+    chain = chain.then(function () {
+      return buildSelectorLayer(rootRef, root, fromSelectors,
+        "wc-fallback-from", plainStickParams(ENDPOINT_SIZE), fallbackRefs);
+    }).then(function (loci) {
+      fromLoci = loci;
+      return buildSelectorLayer(rootRef, root, toSelectors,
+        "wc-fallback-to", plainStickParams(ENDPOINT_SIZE), fallbackRefs);
+    }).then(function (loci) {
+      toLoci = loci;
+      return buildWaterLayers(rootRef, root, selection.selectors, seq,
+        fallbackRefs);
+    }).then(function (locations) {
+      if (seq !== pathSeq) return null;
+      if (unionMode) return null;
+      return drawPathLines(locations);
+    }).then(function () {
+      if (seq !== pathSeq) return;
+      setPathStatus(frame, selection, unionMode, hint, true);
+    });
+    return chain;
+  }
+
+  function renderPathForFrame(frame, hint) {
+    var seq = ++pathSeq;
+    var index = resultIndexForFrame(frame);
+    return clearPathLayers().then(function () {
+      if (seq !== pathSeq) return null;
+      if (index < 0) {
+        setStatus("frame " + frame + " · not sampled in result", false);
+        return null;
       }
-      setStatus(hint ? text + " — " + hint : text, false);
+      return loadOverlay(index).then(function (ok) {
+        if (seq !== pathSeq) return null;
+        if (!ok) return buildMainFallback(frame, seq, hint);
+        return buildOverlayLayers(frame, seq, hint);
+      });
     });
   }
 
@@ -603,8 +844,11 @@
     }
     pathSeq += 1;
     waterRefs = [];
+    overlayRefs = [];
+    fallbackRefs = [];
     waterLoci = [];
     measurements = [];
+    overlayEntry = null;
     fromLoci = null;
     toLoci = null;
     lastFrame = -1;
@@ -635,7 +879,10 @@
     fromSelectors = opts.from_selectors || [];
     toSelectors = opts.to_selectors || [];
     framePaths = opts.frame_paths || {};
+    framePathsUnion = opts.frame_paths_union || {};
     frames = opts.frames || [];
+    pathMode = "canonical";
+    updatePathModeButtons();
     participation = participationMap(opts.water_participation);
     dispose();
     if (!task) {
@@ -664,24 +911,14 @@
         return clearDefaultComponents();
       })
       .then(function () {
-        return buildStaticLayer("polymer", "wc-polymer",
-          { type: CARTOON_TYPE });
+        return buildStaticLayer(entryRef(mainEntry()), "polymer",
+          "wc-polymer", { type: CARTOON_TYPE });
       })
       .then(function () {
-        return buildStaticLayer("ligand", "wc-ligand",
-          plainStickParams(LIGAND_SIZE));
+        return buildStaticLayer(entryRef(mainEntry()), "ligand",
+          "wc-ligand", plainStickParams(LIGAND_SIZE));
       })
       .then(function () {
-        return buildSelectorLayer(fromSelectors, "wc-from-selectors",
-          plainStickParams(ENDPOINT_SIZE));
-      })
-      .then(function (loci) {
-        fromLoci = loci;
-        return buildSelectorLayer(toSelectors, "wc-to-selectors",
-          plainStickParams(ENDPOINT_SIZE));
-      })
-      .then(function (loci) {
-        toLoci = loci;
         var frames = framesWithPaths();
         var first = frames.length ? frames[0] : 0;
         var hint = frames.length
@@ -713,6 +950,16 @@
   }
 
   /* pjax 离场：释放 viewer 与轮询（只在当前实例上注册一次） */
+  if (canonicalBtn) {
+    canonicalBtn.addEventListener("click", function () {
+      setPathMode("canonical");
+    });
+  }
+  if (unionBtn) {
+    unionBtn.addEventListener("click", function () {
+      setPathMode("union");
+    });
+  }
   if (existenceEl) {
     existenceEl.addEventListener("pointerdown", onBarPointerDown);
     existenceEl.addEventListener("pointermove", onBarPointerMove);

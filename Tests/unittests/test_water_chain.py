@@ -111,6 +111,7 @@ def test_one_water_bridge():
     frame = result.frames[0]
     assert frame.n_waters == 1
     assert frame.path == (2,)
+    assert frame.path_union == (2,)
     assert frame.n_shortest_paths == 1
 
 
@@ -165,6 +166,7 @@ def test_multiple_shortest_paths_and_canonical_tie_break():
     assert frame.n_waters == 3
     assert frame.n_shortest_paths >= 2
     assert frame.path == (2, 3, 5)  # W0 -> first lexicographic W1 -> W3
+    assert frame.path_union == (2, 3, 4, 5)
 
 
 def test_max_waters_truncates_path():
@@ -173,6 +175,7 @@ def test_max_waters_truncates_path():
                       max_waters=2)
     assert result.frames[0].n_waters == -1
     assert result.frames[0].max_waters_exceeded is True
+    assert result.frames[0].path_union == ()
     assert result.summary.truncated_fraction == 1.0
     assert result.summary.disconnected_fraction == 0.0
     full = _analyze(waters, [-3.0, 0.0, 0.0], [12.0, 0.0, 0.0],
@@ -489,3 +492,25 @@ def test_h5_round_trip_participation_and_old_fallback(tmp_path):
         del handle["participation"]
     fallback = load_water_chain(str(path))
     assert fallback.participation == result.participation
+
+
+def test_shortest_path_union_contains_all_shortest_nodes():
+    from DuIvyInteractions.analysis import water_chain as wc
+    adjacency = {0: [1, 2], 1: [0, 3], 2: [0, 3], 3: [1, 2, 4],
+                 4: [3]}
+    union = wc._shortest_path_union({0}, {4}, adjacency, 10)
+    assert union == (0, 1, 2, 3, 4)
+
+
+def test_h5_union_round_trip_and_legacy_fallback(tmp_path):
+    result = _analyze(_chain(4), [-3.0, 0.0, 0.0], [12.0, 0.0, 0.0])
+    path = tmp_path / "union.h5"
+    save_water_chain(result, str(path))
+    loaded = load_water_chain(str(path))
+    assert loaded.frames == result.frames
+    assert loaded.frames[0].path_union == result.frames[0].path
+    with h5py.File(path, "a") as handle:
+        del handle["frames/path_union_offsets"]
+        del handle["frames/path_union_water_residue_ids"]
+    legacy = load_water_chain(str(path))
+    assert legacy.frames[0].path_union == legacy.frames[0].path

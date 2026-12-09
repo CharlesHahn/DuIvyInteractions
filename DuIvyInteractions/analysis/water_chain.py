@@ -62,6 +62,7 @@ class WaterChainFrame:
     mean_hbond_angle: float
     path_count_capped: bool = False
     max_waters_exceeded: bool = False
+    path_union: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -417,21 +418,23 @@ def _analyze_frame(universe: Any, frame: int, topology: _WaterTopology,
                       capped=False, exceeded=exceeded)
     distance, angle = _path_metrics(path, topology, oxygen, hydrogens,
                                     parents, hbond_distance, hbond_angle, box)
+    union = _shortest_path_union(sources, sinks, adjacency, max_waters)
     return _frame(frame, time, len(path), count, tuple(path), distance, angle,
-                  capped, exceeded)
+                  capped, exceeded, union)
 
 
 def _frame(frame: int, time: float, n_waters: int, count: int,
            path: Sequence[int], distance: float, angle: float,
-           capped: bool = False,
-           exceeded: bool = False) -> WaterChainFrame:
+           capped: bool = False, exceeded: bool = False,
+           path_union: Sequence[int] = ()) -> WaterChainFrame:
     return WaterChainFrame(frame=frame, time=time, n_waters=n_waters,
                            connected=n_waters >= 0,
                            n_shortest_paths=count, path=tuple(path),
                            min_hbond_distance=distance,
                            mean_hbond_angle=angle,
                            path_count_capped=capped,
-                           max_waters_exceeded=exceeded)
+                           max_waters_exceeded=exceeded,
+                           path_union=tuple(path_union))
 
 
 def _box(universe: Any) -> Optional[np.ndarray]:
@@ -706,6 +709,28 @@ def _neighbors(adjacency: Any, node: int) -> Iterable[int]:
     if isinstance(adjacency, dict):
         return adjacency.get(node, ())
     return adjacency.neighbors(node)
+
+
+def _shortest_path_union(sources: Set[int], sinks: Set[int],
+                         adjacency: Any, max_waters: int) -> Tuple[int, ...]:
+    """所有 ≤max_waters 最短路径上的水节点并集（不含端点）。"""
+    if not sources or not sinks or max_waters < 1:
+        return ()
+    common = sources & sinks
+    if common:
+        return tuple(sorted(int(node) for node in common))
+    dist_to = _bfs_to(sinks, adjacency, max_waters)
+    dist_from, _, _ = _bfs_from(sources, adjacency, max_waters)
+    lengths = [dist_from[node] for node in sinks if node in dist_from]
+    if not lengths:
+        return ()
+    length = min(lengths)
+    if length > max_waters:
+        return ()
+    infinity = float("inf")
+    union = [node for node in dist_from
+             if dist_from[node] + dist_to.get(node, infinity) == length + 1]
+    return tuple(sorted(int(node) for node in union))
 
 
 def _shortest_path(sources: Set[int], sinks: Set[int],

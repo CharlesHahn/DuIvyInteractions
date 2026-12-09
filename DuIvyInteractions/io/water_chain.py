@@ -74,10 +74,14 @@ def _write_query(handle: h5py.File, query: WaterChainQuery) -> None:
 def _write_frames(handle: h5py.File, frames: List[WaterChainFrame]) -> None:
     group = handle.create_group("frames")
     offsets = [0]
+    union_offsets = [0]
     flat: List[int] = []
+    union_flat: List[int] = []
     for frame in frames:
         flat.extend(int(value) for value in frame.path)
         offsets.append(len(flat))
+        union_flat.extend(int(value) for value in frame.path_union)
+        union_offsets.append(len(union_flat))
     _dataset(group, "frame", np.array([f.frame for f in frames], dtype=np.int32))
     _dataset(group, "time", np.array([f.time for f in frames], dtype=np.float64))
     _dataset(group, "n_waters",
@@ -93,6 +97,10 @@ def _write_frames(handle: h5py.File, frames: List[WaterChainFrame]) -> None:
     _dataset(group, "path_offsets", np.array(offsets, dtype=np.int64))
     _dataset(group, "path_water_residue_ids",
              np.array(flat, dtype=np.int32))
+    _dataset(group, "path_union_offsets",
+             np.array(union_offsets, dtype=np.int64))
+    _dataset(group, "path_union_water_residue_ids",
+             np.array(union_flat, dtype=np.int32))
     _dataset(group, "path_min_hbond_distance",
              np.array([f.min_hbond_distance for f in frames], dtype=np.float32))
     _dataset(group, "path_mean_hbond_angle",
@@ -179,22 +187,36 @@ def _read_query(group: h5py.Group) -> WaterChainQuery:
 def _read_frames(group: h5py.Group) -> tuple:
     offsets = group["path_offsets"][:]
     flat = group["path_water_residue_ids"][:]
+    has_union = ("path_union_offsets" in group
+                 and "path_union_water_residue_ids" in group)
+    if has_union:
+        union_offsets = group["path_union_offsets"][:]
+        union_flat = group["path_union_water_residue_ids"][:]
     frames = []
     for index in range(len(group["frame"])):
         start, end = int(offsets[index]), int(offsets[index + 1])
+        path = tuple(int(value) for value in flat[start:end])
+        if has_union:
+            union_start = int(union_offsets[index])
+            union_end = int(union_offsets[index + 1])
+            path_union = tuple(int(value)
+                               for value in union_flat[union_start:union_end])
+        else:
+            path_union = path
         frames.append(WaterChainFrame(
             frame=int(group["frame"][index]),
             time=float(group["time"][index]),
             n_waters=int(group["n_waters"][index]),
             connected=bool(group["connected"][index]),
             n_shortest_paths=int(group["n_shortest_paths"][index]),
-            path=tuple(int(value) for value in flat[start:end]),
+            path=path,
             min_hbond_distance=float(group["path_min_hbond_distance"][index]),
             mean_hbond_angle=float(group["path_mean_hbond_angle"][index]),
             path_count_capped=bool(
                 group["n_shortest_paths_capped"][index]),
             max_waters_exceeded=bool(
-                group["max_waters_exceeded"][index])))
+                group["max_waters_exceeded"][index]),
+            path_union=path_union))
     return tuple(frames)
 
 

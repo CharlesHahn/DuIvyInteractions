@@ -100,6 +100,10 @@
     <div class="meta-grid" id="wcSummary"></div>
   </div>
   <div class="panel">
+    <h2>chain length distribution</h2>
+    <div id="wcHistogram" class="chart wc-histogram"></div>
+  </div>
+  <div class="panel">
     <h2>frames</h2>
     <div class="table-wrap short" id="wcTable"></div>
   </div>
@@ -119,6 +123,10 @@
 <div id="wcResult3D" class="panel hidden">
   <h2>3D water path</h2>
   <p class="hint">use Mol* trajectory controls to change frame; waters are the shortest path for that frame.</p>
+  <div class="run-actions wc-path-mode">
+    <button class="btn btn-sm active" type="button" id="wcPathCanonical">canonical path</button>
+    <button class="btn btn-sm" type="button" id="wcPathUnion">all shortest</button>
+  </div>
   <div id="wcResult3DStatus" class="run-status" role="status"></div>
   <div id="wcResult3DViewer" class="wc-result-viewer"></div>
   <div id="wcChainExistence" class="bars structure-existence" role="slider" tabindex="0"

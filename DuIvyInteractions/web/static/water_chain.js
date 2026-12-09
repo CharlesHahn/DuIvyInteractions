@@ -17,6 +17,7 @@
   var STRIDE_DEFAULT = 1;
   var VALUE_DIGITS = 3;
   var TIME_DIGITS = 2;
+  var HISTOGRAM_HEIGHT = 220;
   var TASK_PARAM = "task";
   var CANCEL_URL = "/api/water-chain/cancel/";
   var STATS_LIMIT = 20;
@@ -28,6 +29,7 @@
   var summaryEl = document.getElementById("wcSummary");
   var tableEl = document.getElementById("wcTable");
   var chartEl = document.getElementById("wcChart");
+  var histogramEl = document.getElementById("wcHistogram");
   var downloadEl = document.getElementById("wcDownload");
   var progressEl = document.getElementById("wcProgress");
   var progressText = document.getElementById("wcProgressText");
@@ -46,8 +48,7 @@
     ["occupancy", "occupancy", VALUE_DIGITS],
     ["disconnected_fraction", "disconnected fraction", VALUE_DIGITS],
     ["truncated_fraction", "truncated fraction", VALUE_DIGITS],
-    ["n_truncated", "truncated frames", 0],
-    ["n_waters_histogram", "waters histogram", 0]
+    ["n_truncated", "truncated frames", 0]
   ];
   var TABLE_COLUMNS = ["frame", "time (ps)", "n_waters", "connected",
                        "shortest paths", "path", "max waters exceeded",
@@ -119,6 +120,7 @@
       from_selectors: status.from_selectors || [],
       to_selectors: status.to_selectors || [],
       frame_paths: status.frame_paths || {},
+      frame_paths_union: status.frame_paths_union || {},
       frames: status.frames || [],
       water_participation: status.water_participation || []
     });
@@ -449,12 +451,65 @@
   function render(result) {
     resultEl.classList.remove("hidden");
     renderSummary(result.summary || {});
+    renderHistogram(result.summary || {});
     var frames = result.frames || [];
     renderTable(frames);
     renderChart(frames);
     renderDownload(result.download);
     renderOutputPath(result.output_path);
     renderWaterStats(result.water_participation || []);
+  }
+
+  function histogramCounts(summary) {
+    var raw = summary && summary.n_waters_histogram;
+    var counts = [];
+    if (Array.isArray(raw)) {
+      raw.forEach(function (value, index) {
+        counts[index] = Number(value) || 0;
+      });
+    } else if (raw && typeof raw === "object") {
+      Object.keys(raw).forEach(function (key) {
+        var index = Number(key);
+        if (isFinite(index) && index >= 0) {
+          counts[index] = Number(raw[key]) || 0;
+        }
+      });
+    }
+    var filled = [];
+    for (var i = 0; i < counts.length; i++) filled.push(counts[i] || 0);
+    return filled;
+  }
+
+  /* chain length distribution：n_waters → frames 的柱状图 */
+  function renderHistogram(summary) {
+    if (!histogramEl) return;
+    clear(histogramEl);
+    var counts = histogramCounts(summary);
+    if (!counts.length) {
+      histogramEl.textContent = "no chain length data";
+      return;
+    }
+    var xs = [], ys = [];
+    counts.forEach(function (count, index) {
+      xs.push(index);
+      ys.push(count);
+    });
+    if (typeof Plotly === "undefined" ||
+        typeof Plotly.newPlot !== "function") {
+      histogramEl.textContent = counts.map(function (count, index) {
+        return index + ": " + count;
+      }).join(", ");
+      return;
+    }
+    Plotly.newPlot(histogramEl, [{
+      x: xs, y: ys, type: "bar", name: "frames",
+      marker: { color: "#3c5488" }
+    }], {
+      margin: { t: 20, r: 12, b: 42, l: 46 },
+      height: HISTOGRAM_HEIGHT,
+      xaxis: { title: "n_waters" },
+      yaxis: { title: "frames" }
+    }, { responsive: true, displaylogo: false });
   }
 
   /* 保守水表：fraction/frames 降序取前 20 */

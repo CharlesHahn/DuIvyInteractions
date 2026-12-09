@@ -1349,6 +1349,16 @@ tr.clickable { cursor: pointer; }
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+.wc-histogram { min-height: 220px; }
+
+/* 3D path 模式切换：canonical（顺序连线） / union（全部最短路径水节点） */
+.wc-path-mode { margin: 8px 0 4px; }
+.wc-path-mode .btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .wc-run-toolbar {
   display: flex;
   align-items: center;
