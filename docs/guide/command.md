@@ -1,14 +1,14 @@
 # dii 命令参考
 
-`dii` 是 DuIvyInteractions 的命令行入口（`pyproject.toml` 的 `[project.scripts]` 注册，指向 `DuIvyInteractions.DII:main`），提供三个子命令：`run`（检测）、`web`（本地 Web 界面）与 `export`（导出）。
+`dii` 是 DuIvyInteractions 的命令行入口（`pyproject.toml` 的 `[project.scripts]` 注册，指向 `DuIvyInteractions.DII:main`），提供四个子命令：`run`（检测）、`water-chain`（逐帧最短水链）、`web`（本地 Web 界面）与 `export`（导出）。
 
 ## 全局用法
 
 ```bash
-dii [-h] {run,web,export} ...
+dii [-h] {run,water-chain,web,export} ...
 ```
 
-`dii --help` 输出即上示用法；`dii run --help`、`dii web --help` 与 `dii export --help` 可查看各子命令的完整参数。
+`dii --help` 输出即上示用法；`dii run --help`、`dii water-chain --help`、`dii web --help` 与 `dii export --help` 可查看各子命令的完整参数。
 
 ## 子命令：run —— 运行相互作用检测
 
@@ -219,6 +219,89 @@ Web 发起的计算同样由 CLI 子进程写出该文件，任务页与类型�
 | `per_frame` | 对全部候选基团组逐帧向量化计算，预分配稠密矩阵 | 候选基数极大的类型（如水桥）；长轨迹时预分配矩阵内存占用高 |
 | `per_tuple` | 逐候选基团组遍历全部帧并向量化 | 对照实现，处于"可能被舍弃"状态（测试不跑），候选多时极慢 |
 
+## 子命令：water-chain —— 计算最短水链
+
+`water-chain` 是**独立子命令**，不是第 9 类 interaction：`dii run` 仍只检测 8 类相互作用，水链结果写入独立的 `water_chain.h5`，不写入 `<output>/<type>.h5`，也不通过 `dii export` 导出。
+
+```bash
+dii water-chain -t TPR -f XTC -o WATER_CHAIN_H5 --from SELEXP --to SELEXP
+                  [--max-waters N] [--endpoint-mode contact|hbond]
+                  [--hbond-distance A] [--hbond-angle DEG]
+                  [--start N] [--stop N] [--stride N]
+```
+
+### 参数
+
+| 参数 | 必填 | 默认 | 说明 |
+|:-----|:----|:----|:-----|
+| `-t, --tpr` | ✅ | — | GROMACS 拓扑文件（提供水分子、显式 H 与键信息） |
+| `-f, --xtc` | ✅ | — | 轨迹文件（MDAnalysis 可读格式） |
+| `-o, --output` | ✅ | — | 输出水链 h5 的**文件路径**（不是目录；父目录自动创建） |
+| `--from` | ✅ | — | 起点端 MDAnalysis 选择串（原子级选择） |
+| `--to` | ✅ | — | 终点端 MDAnalysis 选择串（原子级选择） |
+| `--max-waters` | 否 | `8` | 一条链允许的最多水分子数（按路径节点计，不含端点；范围 0–1000） |
+| `--endpoint-mode` | 否 | `contact` | 端点附着判据：`contact`（重原子接触）或 `hbond`（氢键） |
+| `--hbond-distance` | 否 | `2.5` | H···O/A 距离上限（Å）；两种模式下用于水–水边，`hbond` 模式下还用于端点判据 |
+| `--hbond-angle` | 否 | `120` | D–H···A 角度下限（度）；两种模式下用于水–水边，`hbond` 模式下还用于端点判据 |
+| `--start` | 否 | `0` | 起始帧（绝对帧号，含） |
+| `--stop` | 否 | 全部帧 | 结束帧（绝对帧号，**开区间**） |
+| `--stride` | 否 | `1` | 帧步长（Web 表单中显示为 `step`） |
+
+### 行为
+
+- 逐帧在“水分子图”上求最短路径：节点是水分子，边是水–水氢键（H···O ≤ `--hbond-distance`、D–H···O ≥ `--hbond-angle`；PBC 下按最小镜像计算）。`W1` 与 `--from` 端点、`Wn` 与 `--to` 端点还须满足端点判据；中间水只要求水–水边。
+- 端点判据由 `--endpoint-mode` 决定：
+  - `contact`（CLI 默认）：水氧与任一选中端点原子距离 ≤ 4.0 Å 即可作为 `W1`/`Wn`；两端点原子直接 ≤ 4.0 Å 时 `n_waters=0`。4.0 Å 是固定常量，不由 `--hbond-distance` 控制。
+  - `hbond`：端点与水分子形成氢键（水作为供体或受体均可；默认 H···O/A ≤ 2.5 Å、D–H···A ≥ 120°）；两端点直接氢键时 `n_waters=0`。需要拓扑中的显式 H 与键信息。
+- 端点选择是**原子级**：选中的每个原子都参与端点判据；整残基选择会包含主链 N/O，水链可能经由主链成链。只选疏水侧链且没有供体/受体时（尤其 `hbond` 模式），不会产生 source/sink，逐帧 `n_waters=-1`。
+- 端点选择在载入时解析一次；`around`/`sphzone` 等几何关键字按第一帧坐标静态求值（与 `--select` 一致）。
+- 同类最短路径有多条时，按 `lexicographic_residue_id` 取 canonical path；`n_shortest_paths` 统计最短路径条数（上限 1,000,000，超过时 `path_count_capped=true`）。水链页的 conserved waters 只统计 canonical path。
+- `--start` / `--stop` / `--stride` 的帧号是轨迹的绝对帧号；`--stop` 为开区间上界。
+
+### n_waters 与截断
+
+| 值 | connected | 含义 |
+|:--|:--|:--|
+| `0` | true | 两端点直接接触/直接氢键，无桥接水 |
+| `≥1` | true | 最短路径经过该数量的水 |
+| `-1` | false | 未找到路径；需结合 `max_waters_exceeded` 判断 |
+
+- `max_waters_exceeded=true`：水图在无深度限制下仍连通，但最短路径超过 `--max-waters`；应增大上限后重跑，不能当作“真正断开”。
+- `max_waters_exceeded=false` 且 `n_waters=-1`：当前判据下没有路径，可能是真断开，也可能是端点选择没有供体/受体（source/sink 为空）。
+
+### 示例
+
+```bash
+# contact 模式（CLI 默认）：端点原子 4.0 Å 内的水氧可作为 W1/Wn
+dii water-chain -t md.tpr -f md.xtc -o water_chain.h5 \
+    --from "resid 1" --to "resid 100"
+
+# 复现 Web 页面的端点判据（氢键，2.5 Å / 120°）
+dii water-chain -t md.tpr -f md.xtc -o water_chain.h5 \
+    --from "resid 1" --to "resid 100" --endpoint-mode hbond
+
+# 只采样部分帧：start=0、stop=500（开区间）、stride=10
+dii water-chain -t md.tpr -f md.xtc -o water_chain.h5 \
+    --from "protein and resid 10:20" --to "protein and resid 60:70" \
+    --start 0 --stop 500 --stride 10
+```
+
+`--from` / `--to` 使用 MDAnalysis 选择语法（与 `dii run --select` 相同）。建议用原子级或 `name`/`resname` 限定到具体侧链原子，避免整残基选择把主链 N/O 纳入端点。
+
+### 输出与摘要
+
+- 输出独立格式 `water_chain.h5`（顶层 `kind=water_chain`、`format_version=1.0`），字段见{doc}`/reference/data_format`；它不是 interaction h5，`dii export` 不用于读取它。
+- 成功时终端打印一行摘要（帧数、occupancy、mean n_waters、输出路径）以及参与帧数最多的前 5 个水残基（frames/fraction/max_run）。
+- 选择为空、选择语法错误、帧范围非法（`start`/`stop`/`stride` 越界）、`max_waters` 超出 0–1000 等，均以 `error: ...` 友好退出。
+
+### CLI 与 Web 的端点模式差异
+
+- CLI 默认 `contact`（4.0 Å 重原子接触）；Web `/water-chain` 固定 `hbond`（H···O ≤ 2.5 Å、D–H···O ≥ 120°）。
+- 两者端点定义不同，结果不可直接比较：`contact` 只要求重原子接触，`hbond` 还要求供体/受体与 D–H···A 角度。
+- 需要 CLI 与 Web 对齐时，显式加 `--endpoint-mode hbond`，并保持默认 `--hbond-distance 2.5 --hbond-angle 120`。
+
+> 水链不是第 9 类 interaction；`dii run --interactions` 不接受 `water_chain`。
+
 ## 子命令：export —— 导出结果
 
 读取 h5 文件，导出为 xvg/xpm/csv，并在终端打印概览：
@@ -325,10 +408,12 @@ dii web [--host HOST] [--port PORT] [--root DIR] [--token TOKEN]
 - 非零：参数错误、文件不存在/损坏、未知类型、空结果等，均通过 `SystemExit` 抛出（如 `unknown interaction type: 'xxx'. Available: ...`、`'all' cannot be mixed with other types`、`cannot read h5 file: ...`）。
 - `--select` / `--pairing` 相关错误同样非零退出：输出带 `error:` 前缀的友好提示（如 `error: select 语法错误: ...`、`error: select #1 未选中任何原子`、`error: --pairing between 需要至少 2 个 --select`、`error: 参与池内无可用基团（非水基团 0 个）...`），不暴露 traceback。
 - `--mark-redundant` 相关错误同样非零退出：未请求 `hydrophobic`（`error: --mark-redundant requires hydrophobic`）、`per_tuple`（`error: --mark-redundant does not support per_tuple`）、或 hydro/pi 检测失败/写回失败（`error: mark-redundant skipped: ...`）。成功标记（包括 0 重叠）退出 0。
+- `water-chain` 的选择为空/语法错误、帧范围非法、`max_waters` 越界、h5 写出失败等同样非零退出，错误信息以 `error:` 前缀输出。
 - `dii web` 正常通过 `Ctrl+C` 停止；启动失败（如 10 个连续端口均不可用、绑定地址失败）以非零状态退出。
 
 ## 下一步
 
 - 每种输出文件的具体格式与解读，见[结果解读](result)。
-- Web 界面的载入、矩阵、3D、热点与 Web 计算，见[Web 界面使用指南](web.md)。
+- 水链的科学语义、端点选择注意与 h5/Web 说明，见[水链分析](water_chain.md)。
+- Web 界面的载入、矩阵、3D、热点、水链页与 Web 计算，见[Web 界面使用指南](web.md)。
 - 真实数据上的完整运行示例，见[快速上手](quickstart)。

@@ -66,6 +66,18 @@
 - **原子级 select 使基团横跨而不保留**：`name N` + `name H` 之类原子级选择令基团原子散落于多个 select → 基团不保留（规则确定，非报错，不暴露 traceback）；`segid`/`resname`/`byres` 等残基/分子级选择永不触发该情况。基团保留 ⇔ 其全部原子完整属于**某一个** select（不接受"属于并集"）
 - **单 select 分子内分析**：某链/某分子内部的全部相互作用用 `--select "segid X"` 即可（`--pairing` 默认 `any`，不设配对约束）；select 间原子重叠须用 `and not` 显式剔除，工具不做自动去重/归属
 
+### 水链分析（water chain）
+
+水链已单独成文（见[水链分析](../guide/water_chain.md)），以下仅列边界：
+
+- **participation 只统计 canonical path**：`water_chain.h5` 的 `participation/` 与 Web conserved waters 只统计按 `lexicographic_residue_id` 选出的 canonical path；等长多路径中的其他水不计入。需要并集时使用 `frames/path_union_*`（新 h5）或 3D 的 all-shortest 显示；union 只是节点集合，不提供 W1..Wn 顺序。
+- **整残基选择会包含主链 N/O**：水链端点是**原子级**的，`resid 1` / `byres around ...` 之类的选择会把主链供体/受体一并纳入，水链可能经主链成链，得到比预期更短或方向不同的路径。只选疏水侧链且没有供体/受体时（尤其 `hbond` 模式），不会产生 source/sink，逐帧 `n_waters=-1`，不能据此判断空间上没有水。关注侧链请用原子级选择（如 `resid 1 and name NZ`）。
+- **CLI contact 与 Web hbond 不可混用**：CLI 默认 `contact`（水氧与任一端点原子 ≤ 4.0 Å，固定常量）；Web `/water-chain` 固定 `hbond`（H···O ≤ 2.5 Å、D–H···O ≥ 120°）。两者端点定义不同，结果不可直接比较；用 CLI 复现 Web 需显式 `--endpoint-mode hbond`。
+- **PBC overlay 是显示级**：3D 对“端点 + 当前帧路径/并集水”按最小镜像展开只为可视化，不改变 h5 中的残基编号与任何统计，也不代表真实的扩散路径；端点本身不做坐标展开。
+- **h5 不写坐标/atom index**：只有水残基索引与逐帧路径，单独一个 `water_chain.h5` 不能重建 3D；必须同时提供生成它的 topology 与 trajectory（Web `load water_chain.h5` 依赖 `run/` 记录中的路径）。
+- **截断与计数上限**：最短路径超过 `--max-waters` 时 `n_waters=-1` 且 `max_waters_exceeded=true`（不是真断开），需增大上限重跑；等长路径计数上限为 1,000,000，超过时只保证 `path_count_capped=true`，`n_shortest_paths` 为下限。`hbond` 模式还依赖显式 H 与键信息。
+- **无浏览器 E2E / 大轨迹限制**：仓库 Web 测试以服务端渲染与静态断言为主，**没有浏览器端到端（E2E）测试**；前端关键函数仅在 `node` 可用时做脚本级校验，不能替代真实浏览器验证。大体系/长轨迹下 3D 需下载完整拓扑与轨迹并逐帧请求 overlay，且无跨会话持久缓存，首次加载与拖动帧可能较慢；逐帧表默认只显示前 200 帧。
+
 ## 注意事项
 
 - 阈值与 PLIP 一致，便于结果对照，但具体体系可能需按需调整（常量在检测器文件顶部，修改后需重跑受影响类型单测）

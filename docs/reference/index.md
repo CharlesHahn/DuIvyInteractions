@@ -9,6 +9,7 @@ DuIvyInteractions 0.3.0 的参考实现状态如下（与代码——`DuIvyInter
 - **两段式架构**：① 基团鉴定——只做一次、与帧无关，从 tpr 原子类型 + 键合图 + 显式 H + 电荷确定性地识别基团；② 几何判定——逐帧按距离/角度/平面临近判据判定 8 类相互作用。详见[核心概念](concepts)、[基团识别规则](group_rules)与[相互作用判据](criteria)。
 - **4 力场识别器**：Amber 家族（蛋白 + GAFF/GAFF2）、GROMOS 53A6/54A7、CHARMM36/C36m（含 CGenFF）、OPLS-AA/L，经 `IDENTIFIER_CLASSES` 注册表统一管理；水残基排除用各识别器自带的 `WATER_RESIDUES` 类属性（跨力场正确排除 CHARMM TIP3、OPLS HO4/HO5 等）。详见[力场类型映射](force_field)与[Python API](api)。
 - **8 类相互作用 × 3 策略**：`two_pass`（默认，性能最优）/ `per_frame`（现行）/ `per_tuple`（策略一，处于"可能被舍弃"状态）；H 键受体判定已完成 A1 修复（剔除铵/胍基/带 H 吡咯等非受体 N，证据见 `doc/acceptor_identification_evidence.md`）。
+- **水链分析（独立子命令）**：`dii water-chain` 逐帧计算两端原子选择之间的最短水链，输出独立格式的 `water_chain.h5`（`kind=water_chain`），不属于 8 类 interaction；Web 提供 `/water-chain` 页面。CLI 默认 `contact`（4.0 Å 重原子接触），Web 固定 `hbond`（H···O ≤ 2.5 Å、D–H···O ≥ 120°）；详见[水链分析](../guide/water_chain.md)与[数据格式](data_format)。
 - **存储与导出**：HDF5（格式版本 1.0）无损序列化 + 8 个导出器输出 xvg/xpm/csv；命令行 `dii run` / `dii export`。详见[数据格式](data_format)与[命令参考](../guide/command.md)。
 - **Web 界面**：`dii web` 直接读取 h5，提供多数据源总览、pairs × frames 矩阵、帧检查器、聚合表/CSV、残基热点与 Mol\* 单对 3D 视图；`/run` 表单可在后台发起 `dii run`。3D 采用残基级棍棒与基团中心连线，不是原子对级表达；默认只监听回环地址，非回环绑定自动生成 token。详见[Web 界面使用指南](../guide/web.md)。
 - **用户基团选择与过滤**：`dii run` 支持 `--select`（MDAnalysis 选择语法，可重复/多值，每个值定义独立原子集合）与 `--pairing`（`any`/`between`，默认 `any`）限定参与池：基团须完整属于某一个 select 才保留，`between` 仅保留跨 select 候选对，显式选水可豁免水排除；几何选择按第一帧静态求值。详见[Python API](api)、[术语表](glossary)与[已知限制](limitations)。

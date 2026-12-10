@@ -59,16 +59,17 @@ pip install -e .
 dii --help
 ```
 
-应输出（`run`、`web` 与 `export` 三个子命令已注册）：
+应输出（`run`、`water-chain`、`web` 与 `export` 四个子命令已注册）：
 
 ```
-usage: dii [-h] {run,web,export} ...
+usage: dii [-h] {run,water-chain,web,export} ...
 ```
 
 查看子命令参数（注意 `--ff` 与 `--strategy` 的可选值，以及 `dii web` 的 `--host` / `--port` / `--root` / `--token`）：
 
 ```bash
 dii run --help
+dii water-chain --help
 dii web --help
 dii export --help
 ```

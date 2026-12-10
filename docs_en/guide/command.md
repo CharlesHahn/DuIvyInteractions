@@ -1,14 +1,14 @@
 # dii Command Reference
 
-`dii` is the command-line entry point of DuIvyInteractions (registered in `[project.scripts]` in `pyproject.toml`, pointing to `DuIvyInteractions.DII:main`), providing three subcommands: `run` (detection), `web` (local Web UI), and `export` (export).
+`dii` is the command-line entry point of DuIvyInteractions (registered in `[project.scripts]` in `pyproject.toml`, pointing to `DuIvyInteractions.DII:main`), providing four subcommands: `run` (detection), `water-chain` (per-frame shortest water chain), `web` (local Web UI), and `export` (export).
 
 ## Global Usage
 
 ```bash
-dii [-h] {run,web,export} ...
+dii [-h] {run,water-chain,web,export} ...
 ```
 
-`dii --help` prints the usage above; `dii run --help`, `dii web --help`, and `dii export --help` show the full arguments of each subcommand.
+`dii --help` prints the usage above; `dii run --help`, `dii water-chain --help`, `dii web --help`, and `dii export --help` show the full arguments of each subcommand.
 
 ## Subcommand: run — Run Interaction Detection
 
@@ -215,6 +215,89 @@ Calculations launched from the Web write the same file through the CLI subproces
 | `per_frame` | Vectorized frame-by-frame computation over all candidate tuples, with a pre-allocated dense matrix | Types with very large candidate sets (e.g. water bridge); note the dense-matrix memory usage on long trajectories |
 | `per_tuple` | Iterates all frames per candidate tuple and vectorizes | Control implementation in the "possibly to be removed" state (not run by tests); extremely slow with many candidates |
 
+## Subcommand: water-chain — Compute the Shortest Water Chain
+
+`water-chain` is a **separate subcommand**, not a ninth interaction type: `dii run` still detects only the 8 interaction types, and water-chain results are written to a standalone `water_chain.h5` — never to `<output>/<type>.h5` — and are not exported by `dii export`.
+
+```bash
+dii water-chain -t TPR -f XTC -o WATER_CHAIN_H5 --from SELEXP --to SELEXP
+                  [--max-waters N] [--endpoint-mode contact|hbond]
+                  [--hbond-distance A] [--hbond-angle DEG]
+                  [--start N] [--stop N] [--stride N]
+```
+
+### Arguments
+
+| Argument | Required | Default | Description |
+|:-----|:----|:----|:-----|
+| `-t, --tpr` | ✅ | — | GROMACS topology file (supplies water molecules, explicit hydrogens, and bond information) |
+| `-f, --xtc` | ✅ | — | Trajectory file (any MDAnalysis-readable format) |
+| `-o, --output` | ✅ | — | Output water-chain h5 **file path** (not a directory; the parent directory is created automatically) |
+| `--from` | ✅ | — | MDAnalysis selection string for the starting endpoint (atom-level selection) |
+| `--to` | ✅ | — | MDAnalysis selection string for the ending endpoint (atom-level selection) |
+| `--max-waters` | No | `8` | Maximum number of waters per chain (path nodes, excluding endpoints; range 0–1000) |
+| `--endpoint-mode` | No | `contact` | Endpoint attachment criterion: `contact` (heavy-atom contact) or `hbond` (hydrogen bond) |
+| `--hbond-distance` | No | `2.5` | H···O/A distance cutoff (Å); used for water–water edges in both modes and additionally for endpoint attachment in `hbond` mode |
+| `--hbond-angle` | No | `120` | D–H···A angle cutoff (degrees); used for water–water edges in both modes and additionally for endpoint attachment in `hbond` mode |
+| `--start` | No | `0` | First frame (absolute frame index, inclusive) |
+| `--stop` | No | all frames | Last frame (absolute frame index, **exclusive**) |
+| `--stride` | No | `1` | Frame stride (labelled `step` in the Web form) |
+
+### Behavior
+
+- For each frame it finds the shortest path on the "water graph": nodes are water molecules, edges are water–water hydrogen bonds (H···O ≤ `--hbond-distance`, D–H···O ≥ `--hbond-angle`; computed under the minimum-image convention when a box is present). `W1` must also satisfy the endpoint criterion with the `--from` endpoint, and `Wn` with the `--to` endpoint; intermediate waters only need water–water edges.
+- The endpoint criterion is selected by `--endpoint-mode`:
+  - `contact` (CLI default): a water oxygen within 4.0 Å of any selected endpoint atom can serve as `W1`/`Wn`; when any endpoint atom pair is within 4.0 Å, `n_waters=0`. The 4.0 Å value is a fixed constant, not controlled by `--hbond-distance`.
+  - `hbond`: the endpoint and the water form a hydrogen bond (the water may be donor or acceptor; default H···O/A ≤ 2.5 Å, D–H···A ≥ 120°); when the two endpoints form a direct hydrogen bond, `n_waters=0`. This requires explicit hydrogens and bond information in the topology.
+- Endpoint selections are **atom-level**: every selected atom participates in the endpoint criterion. A whole-residue selection includes backbone N/O, so a chain may route through the backbone. If only hydrophobic side-chain atoms are selected and there are no donors/acceptors (especially in `hbond` mode), no source/sink is produced and `n_waters=-1` in every frame.
+- Endpoint selections are resolved once when the trajectory is loaded; geometric keywords such as `around`/`sphzone` are evaluated statically against the first-frame coordinates (same as `--select`).
+- When several shortest paths exist, the canonical path is chosen by `lexicographic_residue_id`; `n_shortest_paths` counts the number of shortest paths (capped at 1,000,000, with `path_count_capped=true` on overflow). Conserved waters on the water-chain page count the canonical path only.
+- `--start` / `--stop` / `--stride` refer to absolute trajectory frame indices; `--stop` is an exclusive upper bound.
+
+### n_waters and Truncation
+
+| Value | connected | Meaning |
+|:--|:--|:--|
+| `0` | true | The endpoints interact directly (contact or H-bond); no bridging water |
+| `≥1` | true | The shortest path passes through that many waters |
+| `-1` | false | No path found; interpret together with `max_waters_exceeded` |
+
+- `max_waters_exceeded=true`: the water graph is connected without a depth limit, but the shortest path exceeds `--max-waters`; increase the cap and rerun — this is not a true disconnection.
+- `max_waters_exceeded=false` with `n_waters=-1`: no path under the current criterion. This may be a true disconnection, or the endpoint selections may contain no donors/acceptors (an empty source/sink set).
+
+### Examples
+
+```bash
+# contact mode (CLI default): water oxygens within 4.0 Å of endpoints can be W1/Wn
+dii water-chain -t md.tpr -f md.xtc -o water_chain.h5 \
+    --from "resid 1" --to "resid 100"
+
+# reproduce the Web page's endpoint criterion (H-bond, 2.5 Å / 120°)
+dii water-chain -t md.tpr -f md.xtc -o water_chain.h5 \
+    --from "resid 1" --to "resid 100" --endpoint-mode hbond
+
+# sample a subset of frames: start=0, stop=500 (exclusive), stride=10
+dii water-chain -t md.tpr -f md.xtc -o water_chain.h5 \
+    --from "protein and resid 10:20" --to "protein and resid 60:70" \
+    --start 0 --stop 500 --stride 10
+```
+
+`--from` / `--to` use the MDAnalysis selection language (the same syntax as `dii run --select`). Prefer atom-level or `name`/`resname` selections for specific side-chain atoms, so a whole-residue selection does not pull backbone N/O into the endpoints.
+
+### Output and Summary
+
+- The output is the standalone `water_chain.h5` format (top-level `kind=water_chain`, `format_version=1.0`); field definitions are in {doc}`/reference/data_format`. It is not an interaction h5 and `dii export` is not used to read it.
+- On success the terminal prints a one-line summary (frames, occupancy, mean n_waters, output path) plus the top 5 water residues by participating frames (frames/fraction/max_run).
+- Empty or malformed selections, an invalid frame range (`start`/`stop`/`stride` out of bounds), `max_waters` outside 0–1000, and h5 write failures all exit with a friendly `error: ...` message.
+
+### CLI vs Web Endpoint Mode
+
+- The CLI defaults to `contact` (4.0 Å heavy-atom contact); the Web `/water-chain` page is fixed to `hbond` (H···O ≤ 2.5 Å, D–H···O ≥ 120°).
+- The endpoint definitions differ, so results are not directly comparable: `contact` only requires heavy-atom contact, while `hbond` additionally requires donors/acceptors and a D–H···A angle.
+- To align the CLI with the Web page, pass `--endpoint-mode hbond` and keep the default `--hbond-distance 2.5 --hbond-angle 120`.
+
+> Water chains are not a ninth interaction type; `dii run --interactions` does not accept `water_chain`.
+
 ## Subcommand: export — Export Results
 
 Reads h5 files, exports them as xvg/xpm/csv, and prints an overview to the terminal:
@@ -321,10 +404,12 @@ dii web [--host HOST] [--port PORT] [--root DIR] [--token TOKEN]
 - Non-zero: argument errors, missing/corrupted files, unknown types, empty results, etc., all raised via `SystemExit` (e.g. `unknown interaction type: 'xxx'. Available: ...`, `'all' cannot be mixed with other types`, `cannot read h5 file: ...`).
 - `--select` / `--pairing` errors also exit non-zero: a friendly message prefixed with `error:` is printed without a traceback (e.g. `error: select 语法错误: ...`, `error: select #1 未选中任何原子`, `error: --pairing between 需要至少 2 个 --select`, `error: 参与池内无可用基团（非水基团 0 个）...`).
 - `--mark-redundant` errors also exit non-zero: `hydrophobic` not requested (`error: --mark-redundant requires hydrophobic`), `per_tuple` (`error: --mark-redundant does not support per_tuple`), or hydro/pi detection/write failure (`error: mark-redundant skipped: ...`). Successful marking (including zero overlaps) exits 0.
+- `water-chain` errors (empty/malformed selections, invalid frame range, `max_waters` out of range, h5 write failure) also exit non-zero with an `error:`-prefixed message.
 - `dii web` stops normally with `Ctrl+C`; startup failures (e.g. none of 10 consecutive ports is free, or the bind address fails) exit non-zero.
 
 ## Next Steps
 
 - Format and meaning of each output file, see [Interpreting Results](result).
-- Loading data, the matrix, 3D view, hotspots, and Web-launched calculations, see the [Web Interface Guide](web.md).
+- Scientific semantics, endpoint-selection caveats, and h5/Web usage for water chains, see [Water-Chain Analysis](water_chain.md).
+- Loading data, the matrix, 3D view, hotspots, the water-chain page, and Web-launched calculations, see the [Web Interface Guide](web.md).
 - A complete runnable example on real data, see [Quick Start](quickstart).

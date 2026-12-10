@@ -1,6 +1,6 @@
 # Web Interface Guide
 
-`dii web` is the local Web UI shipped with DuIvyInteractions 0.3.0. It lets you browse existing h5 results in a browser, inspect the pairs × frames matrix and per-frame details, examine interactions in a Mol\* 3D view, and launch a `dii run` calculation from the Web page. It is designed for single-user, local-first use: it listens on `127.0.0.1` by default, **does not provide file uploads**, and reads every input path on the machine running the Web server.
+`dii web` is the local Web UI shipped with DuIvyInteractions 0.3.0. It lets you browse existing h5 results in a browser, inspect the pairs × frames matrix and per-frame details, examine interactions in a Mol\* 3D view, and launch a `dii run` calculation from the Web page. It is designed for single-user, local-first use: it listens on `127.0.0.1` by default, **does not provide file uploads**, and reads every input path on the machine running the Web server. The `/water-chain` page additionally provides background water-chain jobs, per-frame statistics, and 3D water-chain inspection (see "Water Chain Page" below).
 
 > The Web UI reads h5 files directly, so `dii export` is not required first. xvg/xpm/csv export remains the right choice for offline plotting and archiving; the Web UI is for interactive inspection and presentation.
 
@@ -104,6 +104,8 @@ The `+ load` entry in the sidebar opens the load dialog:
 - the dialog lists recently used data sources (at most 5 shown); click one to reload it.
 
 One h5 file may contain multiple Interactions; a directory produced by `dii run` usually contains one h5 per type, so loading an output directory yields several type cards.
+
+> `+ load` targets **interaction h5**. `water_chain.h5` uses an independent format (it is not an interaction h5) and cannot be browsed through `+ load`; use the header `load water_chain.h5` button on the `/water-chain` page instead (see "Water Chain Page" below).
 
 ### Multiple Data Sources
 
@@ -249,6 +251,54 @@ After submission the job runs in the background and the job page:
 - provides `reuse parameters` once the job ends (`/run?job=<id>`), equivalent to prefilling the `/run` form with that job's parameters; it is visible after completion, failure, or cancellation, and hidden while the job is running.
 
 Only one job may run at a time; the five most recent jobs are kept in process memory and are lost on restart. The form provides no file uploads; every path is confined by `--root` (or the default scope described above when it is unset).
+
+## Water Chain Page
+
+Open the page via `+ water chain` in the sidebar or the `/water-chain` URL. It computes the shortest water chain between two atom selections per frame and writes a standalone `water_chain.h5`; it is **not an interaction h5** and never appears as a type card on the overview page.
+
+> Water chains are a feature of the separate `dii water-chain` subcommand, not one of the 8 interaction types from `dii run`. Scientific semantics and selection caveats are in [Water-Chain Analysis](water_chain.md).
+
+### Inputs and Endpoint Mode
+
+- **topology / trajectory**: server-side paths, selectable with `browse…`.
+- **from / to selection**: MDAnalysis selection strings for the start and end points; `pick from 3D` / `pick to 3D` generate selections by picking residues in the structure view. Endpoints are **atom-level**: a whole-residue selection also pulls in backbone N/O and may route the chain through the backbone.
+- **max waters** (default 8), **start**, **stop** (exclusive), and **step** (the CLI `--stride`).
+- **Endpoint mode is fixed to `hbond`**: endpoint attachment and water–water edges use H···O ≤ 2.5 Å and D–H···O ≥ 120° (endpoint acceptors may also be N/O/S under the same distance/angle thresholds); the page does not expose `contact`. To reproduce Web results from the CLI, pass `--endpoint-mode hbond` (the CLI defaults to `contact`; see the [Command Reference](command.md)).
+
+### Background Job and Output Directory
+
+- Submitting creates a background job; the page polls progress every 500 ms (`done / total` frames), and `cancel` is available while running.
+- The task id is written to the URL as `?task=`; refreshing the page or returning from history restores polling/results without recomputation.
+- **Output directory left blank**: results go to a server temporary directory, and the page offers `download water_chain.h5`.
+- **Output directory filled**: results are written to exactly `<dir>/water_chain.h5` — a **fixed filename with overwrite of an existing file** (atomic replace); the page shows `saved to ...` and still offers the download.
+
+### Result Views
+
+- **summary**: frame count, mean waters, occupancy, disconnected fraction, truncated fraction, truncated frames, and a mini `waters histogram` (frame counts for water numbers 0..max waters).
+- **frames table**: frame, time (ps), n_waters, connected, shortest paths, path, max waters exceeded, paths capped; at most the first 200 frames are shown, with a note below the table when there are more.
+- **waters per frame**: a Plotly line/scatter chart of per-frame `n_waters` (`-1` is plotted as-is, helping locate disconnected frames).
+- **conserved waters**: participation table over the **canonical path** (water / frames / fraction / max run), sorted by fraction and frames, top 20; waters from other equally short paths are not counted.
+- **existence bar**: the per-frame bar below the 3D area highlights frames that are `connected` and not truncated by the cap; click a bar or use the left/right arrow keys to change frames.
+
+### 3D Water Chain
+
+- Rendered with the bundled Mol\*; **playback, speed, screenshots, and frame changes use Mol\*'s native trajectory controls/panels** — the page adds no custom playback buttons.
+- Endpoint residues are emphasized as sticks, and the current frame's canonical-path waters are emphasized one by one; `n_waters=0` frames show only the endpoints, with no water spheres.
+- The `canonical path` / `all shortest` toggle:
+  - canonical: lines are drawn between waters in `W1 → … → Wn` order;
+  - all shortest: shows the union of water nodes over all equally short shortest paths in the current frame (deduplicated), with **no ordered lines** (a union does not define a unique order). When an older h5 lacks `path_union_*`, this mode falls back to the canonical path's water set.
+- **PBC display overlay**: 3D builds a display-only overlay of "endpoints + current-frame path/union waters", unwrapping waters by MIC to the nearest image of the endpoints or of the previous water so a chain crossing a periodic boundary looks continuous. This unwrapping is **display-level only**: it does not change the residue ids stored in the h5 or any statistic, and the endpoint coordinates themselves are not unwrapped.
+- Each frame's overlay is generated on demand by the server; changing frames or modes triggers a new request.
+
+### Loading an Existing water_chain.h5
+
+The header button `load water_chain.h5` opens an existing water-chain h5 **without recomputing the trajectory**:
+
+- topology and trajectory are restored from the h5 `run/` record (`run/topology` and `run/trajectory` must exist and be readable), and the per-frame table, conserved waters, and 3D are rendered;
+- a missing `run/` record or unreadable paths produce a friendly error;
+- the file picker supports h5: the server-side browser filters with `kind=h5`, and the native picker offers the `*.h5` filter (plus All files).
+
+> The main `+ load` targets interaction h5; `water_chain.h5` is not an interaction format and is skipped. Use this page's `load water_chain.h5` button instead.
 
 ## Security Boundaries
 

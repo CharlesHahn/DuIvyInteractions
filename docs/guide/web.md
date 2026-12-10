@@ -1,6 +1,6 @@
 # Web 界面使用指南
 
-`dii web` 是 DuIvyInteractions 0.3.0 提供的本地 Web 界面：在浏览器中浏览已生成的 h5 结果、查看 pairs × frames 矩阵与逐帧明细、在 Mol\* 中检查相互作用结构，也可以直接从 Web 发起一次 `dii run` 计算。它面向单用户、本机优先的使用方式，默认只监听 `127.0.0.1`，**不提供文件上传**，所有输入路径都由运行 Web 服务的机器读取。
+`dii web` 是 DuIvyInteractions 0.3.0 提供的本地 Web 界面：在浏览器中浏览已生成的 h5 结果、查看 pairs × frames 矩阵与逐帧明细、在 Mol\* 中检查相互作用结构，也可以直接从 Web 发起一次 `dii run` 计算。它面向单用户、本机优先的使用方式，默认只监听 `127.0.0.1`，**不提供文件上传**，所有输入路径都由运行 Web 服务的机器读取。`/water-chain` 页面进一步提供水链（water chain）的后台计算、逐帧统计与 3D 水链查看（见下文“Water chain 页面”）。
 
 > Web 界面直接读取 h5，不需要先执行 `dii export`。xvg/xpm/csv 导出仍然适合离线绘图与归档；Web 适合交互式排查与展示。
 
@@ -104,6 +104,8 @@ dii web --port 9000
 - 弹窗列出最近使用过的数据源（最多显示 5 条），点击即可重新载入。
 
 一个 h5 文件可以包含多个 Interaction；`dii run` 生成的目录通常每个类型一个 h5，因此载入一个输出目录会得到多张类型卡片。
+
+> `+ load` 面向 **interaction h5**。`water_chain.h5` 是独立格式（不是 Interaction h5），不能通过 `+ load` 浏览；请在 `/water-chain` 页面用标题栏的 `load water_chain.h5` 按钮载入（见下文“Water chain 页面”）。
 
 ### 多数据源并存
 
@@ -249,6 +251,54 @@ metadata 面板显示 h5 路径、类型、pairs/frames、时间范围、指标�
 - 任务结束后提供 `reuse parameters`（`/run?job=<id>`），等价于用该任务的参数预填 `/run` 表单；完成、失败、取消后均可见，运行中隐藏。
 
 同一时刻只允许一个运行中任务；最近任务保留 5 个，保存在进程内，重启后清空。表单不提供文件上传，所有路径都受 `--root` 约束（未设置时按上文默认范围）。
+
+## Water chain 页面
+
+左侧栏的 `+ water chain` 或地址 `/water-chain` 进入水链页面。它计算两组原子选择之间逐帧的最短水链，结果是一个独立的 `water_chain.h5`；**不是 interaction h5**，也不会出现在总览页的类型卡片中。
+
+> 水链是 `dii water-chain` 独立子命令的功能，不属于 `dii run` 的 8 类相互作用。科学语义与选择注意见[水链分析](water_chain.md)。
+
+### 输入与端点模式
+
+- **topology / trajectory**：服务端路径，可用 `browse…` 选择。
+- **from / to selection**：MDAnalysis 选择语法的起点/终点；`pick from 3D` / `pick to 3D` 可在结构视图中点选残基生成选择串。端点是**原子级**的：整残基选择会把主链 N/O 一起纳入，可能通过主链成链。
+- **max waters**（默认 8）、**start**、**stop**（开区间）、**step**（即 CLI 的 `--stride`）。
+- **端点模式固定为 `hbond`**：按 H···O ≤ 2.5 Å、D–H···O ≥ 120° 判定水–水边与端点附着（端点受体也可为 N/O/S，同一距离/角度阈值）；页面不提供 `contact`。要用 CLI 复现 Web 结果，必须 `--endpoint-mode hbond`（CLI 默认是 `contact`，见[命令参考](command.md)）。
+
+### 后台任务与输出目录
+
+- 提交后创建后台任务，页面每 500 ms 轮询进度（`done / total` 帧），运行中可 `cancel`。
+- 任务 id 写入 URL 的 `?task=`；刷新页面或从历史记录返回时恢复轮询/结果，不重新计算。
+- **输出目录留空**：结果写到服务端临时目录，页面提供 `download water_chain.h5`。
+- **填写输出目录**：固定写到 `<目录>/water_chain.h5`——**固定文件名，覆盖旧文件**（原子替换）；页面显示 `saved to ...`，同时保留下载按钮。
+
+### 结果视图
+
+- **summary**：帧数、mean waters、occupancy、disconnected fraction、truncated fraction、truncated frames，以及 `waters histogram` 迷你长度直方图（水数 0..max waters 的帧数分布）。
+- **frames 表**：frame、time (ps)、n_waters、connected、shortest paths、path、max waters exceeded、paths capped；默认最多显示前 200 帧，超出时表下注明。
+- **waters per frame**：逐帧 `n_waters` 的 Plotly 折线/散点（`-1` 也照实绘制，便于定位断链帧）。
+- **conserved waters**：按 **canonical path** 统计的参与水残基表（water / frames / fraction / max run），按 fraction 与 frames 降序取前 20；等长多路径中的其他水不计入。
+- **existence 向量条**：3D 区下方的逐帧条形，`connected` 且未被上限截断的帧高亮；点击条形或按左右方向键切帧。
+
+### 3D 水链
+
+- 使用随包分发的 Mol\*；**播放、倍速、截图与帧切换使用 Mol\* 原生轨迹控件/面板**，页面不提供自定义播放按钮。
+- 端点残基以棍棒强调，当前帧 canonical path 的水分子逐个强调；`n_waters=0` 的帧只显示端点，没有水球。
+- `canonical path` / `all shortest` 切换：
+  - canonical：按 `W1 → … → Wn` 顺序绘制水分子之间的连线；
+  - all shortest：显示当前帧所有等长最短路径的水节点并集（去重），**不绘制有顺序的连线**（并集不定义唯一顺序）。旧 h5 缺少 `path_union_*` 时，该模式回退为 canonical path 的水集合。
+- **PBC display overlay**：3D 对“端点 + 当前帧路径/并集水”生成显示用 overlay，水分子按最小镜像展开到端点或前一个水附近，使跨周期边界的水链视觉连续。该展开是**显示级**的：不改变 h5 中的残基编号与任何统计，端点本身不做坐标展开。
+- 每帧 overlay 由服务端按需生成；切换帧或模式会重新请求。
+
+### 载入已有 water_chain.h5
+
+页面标题栏的 `load water_chain.h5` 按钮直接载入已有水链 h5，**不重算轨迹**：
+
+- 从 h5 的 `run/` 记录恢复 topology 与 trajectory（必须有 `run/topology` 与 `run/trajectory` 且文件可读），再渲染逐帧表、conserved waters 与 3D；
+- 缺少 `run/` 记录或路径不可读时返回友好错误；
+- 文件选择器支持 h5：服务端文件浏览器按 `kind=h5` 过滤，原生选择框提供 `*.h5` 过滤器（另有 All files）。
+
+> 主界面的 `+ load` 面向 interaction h5；`water_chain.h5` 不是 interaction 格式，会被跳过。请使用本页面的 `load water_chain.h5` 按钮。
 
 ## 安全边界
 

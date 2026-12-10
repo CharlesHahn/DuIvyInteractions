@@ -2,6 +2,8 @@
 
 `dii run` saves the detection results as an HDF5 file, and `dii export` reads this file and exports it to visualizations/tables. This document describes the h5 storage format field by field, following the read/write logic of `DuIvyInteractions/io/h5.py`, to help understand the data organization, reuse across tools, or debugging.
 
+> The `water_chain.h5` written by `dii water-chain` uses an **independent format** (top-level `kind="water_chain"`) and is not the interaction h5 described here: it has no `n_interactions` or `interaction_<i>` subgroups and stores no coordinates or atom indices. Its fields are described in "Independent Format: water_chain.h5" at the end of this page.
+
 ## Top-Level Structure
 
 The top level of an h5 file is an HDF5 container holding attributes and multiple interaction subgroups. `save_interactions` writes the top-level attributes `format_version` (currently `"1.0"`, see `FORMAT_VERSION` in `h5.py`) and `n_interactions`, then writes each `Interaction` as an `interaction_<i>` subgroup; on reading, `n_interactions` serves as the loop bound for reading them back. In 0.3.0 an optional top-level `run/` provenance group may also be present (older h5 files do not have it).
@@ -153,3 +155,141 @@ if record is not None:
 - `run/` records absolute paths and size/mtime fingerprints from run time; it does not guarantee the files still exist or are unchanged. Web auto-load uses them for its check and never silently uses an inconsistent structure.
 - The `path` parameter accepts `str` or `pathlib.Path`; an empty path raises `ValueError`, and illegal types such as BytesIO/None raise `TypeError` (to avoid silently producing junk files).
 - String reading is encoding-tolerant: `bytes` elements read back by h5py are uniformly `decode('utf-8')`d to str, ensuring cross-environment readability.
+
+## Independent Format: water_chain.h5
+
+The `water_chain.h5` produced by `dii water-chain` and the interaction h5 above are **two different formats**: the top-level attributes are `kind="water_chain"` and `format_version="1.0"`, there is no `n_interactions`, and there are no `interaction_<i>` subgroups. `load_interactions` and `dii export` are not used to read it; the reader is `load_water_chain` in `DuIvyInteractions/io/water_chain.py`. It stores **no coordinates and no atom indices**, only residue ids and per-frame statistics.
+
+### water_chain.h5 Top-Level Structure
+
+```
+<water_chain.h5>/
+├── attrs
+│   ├── kind = "water_chain"        # format marker (validated on reading)
+│   ├── format_version = "1.0"      # independent format version (validated on reading)
+│   └── created_at, dii_version
+├── run/                            # optional provenance group (same layout as in interaction h5)
+│   ├── attrs topology, trajectory, output, ff="", strategy="water_chain",
+│   │        pairing="any", mark_redundant=false, created_at, dii_version, cwd
+│   ├── interactions/               # empty array
+│   ├── select/                     # [--from selection, --to selection]
+│   ├── argv/
+│   └── inputs/
+├── query/
+│   ├── attrs
+│   │   ├── from_selection, to_selection     # endpoint selection strings
+│   │   ├── endpoint_mode                    # "contact" / "hbond"
+│   │   ├── hbond_distance, hbond_angle      # endpoint / water–water thresholds
+│   │   ├── max_waters, start, stop, stride
+│   │   ├── tie_break = "lexicographic_residue_id"
+│   │   └── algorithm_version = "1.0"
+│   ├── from_residue_ids/           # global residue ids covered by the from selection (sorted, unique)
+│   └── to_residue_ids/
+├── frames/
+│   ├── frame/ time/ n_waters/ connected/
+│   ├── n_shortest_paths/ n_shortest_paths_capped/ max_waters_exceeded/
+│   ├── path_offsets/ path_water_residue_ids/
+│   ├── path_union_offsets/ path_union_water_residue_ids/   # optional
+│   ├── path_min_hbond_distance/ path_mean_hbond_angle/
+├── summary/
+│   ├── attrs n_frames, occupancy, disconnected_fraction,
+│   │        mean_n_waters, any_path_count_capped,
+│   │        truncated_fraction, n_truncated
+│   └── n_waters_histogram/
+└── participation/
+    ├── residue_id/ frames/ fraction/ max_run/
+```
+
+### query/
+
+| Location | Field | Meaning |
+|:-----|:-----|:-----|
+| `query/attrs` | `from_selection` / `to_selection` | Start/end MDAnalysis selection strings |
+| `query/attrs` | `endpoint_mode` | `contact` or `hbond` |
+| `query/attrs` | `hbond_distance` / `hbond_angle` | H···O/A distance cutoff (Å) and D–H···A angle cutoff (degrees); used for water–water edges in both endpoint modes and for the `hbond` endpoint criterion |
+| `query/attrs` | `max_waters` / `start` / `stop` / `stride` | Path water cap (0–1000), first frame, requested stop frame (exclusive), frame stride |
+| `query/attrs` | `tie_break` / `algorithm_version` | Canonical rule for equally short paths (`lexicographic_residue_id`) and algorithm version (`1.0`) |
+| `query/from_residue_ids` | int32 array | Global residue ids covered by the `--from` selection (sorted, unique; used by the Web UI to render endpoints) |
+| `query/to_residue_ids` | int32 array | Global residue ids covered by the `--to` selection |
+
+`start` is the absolute frame number of the first sampled frame; `stop` records the requested stop frame (the total frame count when the CLI `--stop` is omitted), and `stride` is the step. All frame numbers are 0-based absolute trajectory indices and are not renumbered by `start`/`stride`.
+
+### frames/
+
+Paths use **offset + flat array** encoding (the same flattening idea as `groups` in the interaction h5) to avoid variable-length object arrays:
+
+- the canonical path of frame i = `path_water_residue_ids[path_offsets[i] : path_offsets[i+1]]`; elements are global water residue indices in `W1 → … → Wn` order;
+- `path_offsets` has length `n_frames + 1`; `path_water_residue_ids` is a 1D int32 array concatenating all frame paths.
+
+| Dataset | dtype | Meaning |
+|:-----|:-----|:-----|
+| `frame` | int32 | Absolute trajectory frame index of each frame |
+| `time` | float64 | Frame time (ps, from `trajectory.time`) |
+| `n_waters` | int32 | Number of waters on the canonical path: `0` = endpoints interact directly (contact or H-bond); `≥1` = path length; `-1` = not found |
+| `connected` | bool | `n_waters >= 0` (`0` also counts as connected) |
+| `n_shortest_paths` | int32 | Number of equally short shortest paths; 1 for a direct-interaction frame; capped at 1,000,000 |
+| `n_shortest_paths_capped` | bool | Whether the path count exceeded the cap (logical name `path_count_capped` in Python/Web) |
+| `max_waters_exceeded` | bool | The water graph is connected without a depth limit, but the shortest path exceeds `max_waters` (truncation, not a true disconnection) |
+| `path_offsets` | int64 | Canonical-path offsets, length `n_frames + 1` |
+| `path_water_residue_ids` | int32 | Concatenated canonical-path water residue indices for all frames |
+| `path_union_offsets` | int64 | **Optional**; offsets of the union of water nodes over all equally short shortest paths, length `n_frames + 1` |
+| `path_union_water_residue_ids` | int32 | **Optional**; union water residue indices (deduplicated, ascending; a union has no defined order) |
+| `path_min_hbond_distance` | float32 | Minimum H···O distance (Å) over internal water–water edges of the path; NaN when fewer than 2 waters |
+| `path_mean_hbond_angle` | float32 | Mean D–H···O angle (degrees) over internal water–water edges of the path; NaN when fewer than 2 waters |
+
+> `path_min_hbond_distance` / `path_mean_hbond_angle` cover **only the water–water edges inside the path**, not the endpoint–W1 or Wn–endpoint segments; the latter are governed by `query/endpoint_mode` and its thresholds.
+
+### summary/
+
+| Location | Field | Meaning |
+|:-----|:-----|:-----|
+| `summary/attrs` | `n_frames` | Number of sampled frames |
+| `summary/attrs` | `occupancy` | Fraction of frames with `connected=true` (includes `n_waters=0`) |
+| `summary/attrs` | `disconnected_fraction` | Fraction of frames that are not connected and not truncated by the cap |
+| `summary/attrs` | `mean_n_waters` | Mean `n_waters` over `connected=true` frames only (includes 0) |
+| `summary/attrs` | `any_path_count_capped` | Whether any frame reached the path-count cap |
+| `summary/attrs` | `truncated_fraction` | Fraction of frames with `max_waters_exceeded=true` |
+| `summary/attrs` | `n_truncated` | Number of frames with `max_waters_exceeded=true` |
+| `summary/n_waters_histogram` | int64 array | Length `max_waters + 1`; index k is the number of connected frames with `n_waters=k` (k = 0..max_waters) |
+
+By definition, `occupancy + disconnected_fraction + truncated_fraction = 1` (truncated frames are not counted as disconnected).
+
+### participation/
+
+Participation statistics of waters on the canonical path (waters from other equally short paths are not counted):
+
+| Dataset | dtype | Meaning |
+|:-----|:-----|:-----|
+| `residue_id` | int32 | Global residue index of the water |
+| `frames` | int32 | Number of sampled frames in which the water appears on the canonical path (deduplicated per frame) |
+| `fraction` | float64 | `frames / n_frames` |
+| `max_run` | int32 | Longest run of consecutive sampled frames in the result sequence (with `stride>1` this follows the sampled sequence, not raw frame-number gaps) |
+
+Rows are sorted by `(-frames, residue_id)`; the Web conserved-waters table then sorts by `fraction` and `frames`, top 20.
+
+### run/
+
+`run/` is an optional provenance group with exactly the same layout as the interaction h5 `run/` group (see above), but with different values:
+
+- `strategy` is always `"water_chain"`, `ff` is an empty string, `pairing` is `"any"`, and `mark_redundant` is `false`;
+- `interactions` is an empty array; `select` records `[--from selection, --to selection]`; `argv` records the equivalent command;
+- `topology` / `trajectory` / `output` / `inputs` fingerprints are used by the Web `load water_chain.h5` button to restore 3D inputs.
+
+A water-chain h5 without `run/` can still be read by `load_water_chain` for frame statistics, but the Web `load water_chain.h5` button cannot restore topology/trajectory and refuses to load it.
+
+### Differences from the Interaction h5
+
+| Item | interaction h5 | water_chain.h5 |
+|:-----|:-----|:-----|
+| Top-level identity | `format_version="1.0"` + `n_interactions` | `kind="water_chain"` + `format_version="1.0"` |
+| Result subgroups | `interaction_<i>/` (matrix style) | `query/`, `frames/`, `summary/`, `participation/` |
+| Coordinates/atom indices | `groups/atoms` contains `atom_global_idx` etc. | **None**; residue indices only |
+| Reading/export | `load_interactions`, `dii export` | `load_water_chain`, Web `/water-chain` |
+| `run/` strategy | actual `--ff` / strategy | `strategy="water_chain"`, `ff=""` |
+
+### Compatibility and Fallbacks
+
+- Reading validates the top-level `kind` and `format_version`; a mismatch of either raises `ValueError`.
+- When an older water-chain h5 lacks `participation/`, `load_water_chain` rebuilds it from the canonical paths in `frames/` (`participation_from_frames`); when `path_union_*` is missing, `path_union` falls back to the canonical path itself.
+- A water-chain h5 has no coordinates or atom indices, so the file alone cannot rebuild the structure; 3D requires the topology and trajectory that produced it.
+- `path_count_capped` is the logical field name in the Python dataclass / Web payload; the corresponding h5 dataset is `frames/n_shortest_paths_capped`.

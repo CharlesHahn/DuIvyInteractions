@@ -59,16 +59,17 @@ Check whether the command-line tool is available:
 dii --help
 ```
 
-It should output (with the three subcommands `run`, `web`, and `export` registered):
+It should output (with the four subcommands `run`, `water-chain`, `web`, and `export` registered):
 
 ```
-usage: dii [-h] {run,web,export} ...
+usage: dii [-h] {run,water-chain,web,export} ...
 ```
 
 Inspect the subcommand arguments (note the choices of `--ff` and `--strategy`, and the `--host` / `--port` / `--root` / `--token` options of `dii web`):
 
 ```bash
 dii run --help
+dii water-chain --help
 dii web --help
 dii export --help
 ```

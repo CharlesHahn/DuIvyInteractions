@@ -2,6 +2,8 @@
 
 `dii run` 将检测结果保存为 HDF5 文件，`dii export` 读取该文件导出为可视化/表格。本文档按 `DuIvyInteractions/io/h5.py` 的读写逻辑逐字段说明 h5 的存储格式，帮助理解数据组织、跨工具复用或调试。
 
+> `dii water-chain` 写出的 `water_chain.h5` 使用**独立格式**（顶层 `kind="water_chain"`），不是本文描述的 interaction h5：没有 `n_interactions` 与 `interaction_<i>` 子组，不写坐标/原子索引。其字段见文末“独立格式：water_chain.h5”。
+
 ## 顶层结构
 
 h5 文件顶层是一个 HDF5 容器，含属性（attrs）与多个 interaction 子组。`save_interactions` 写入顶层属性 `format_version`（当前 `"1.0"`，见 `h5.py` 的 `FORMAT_VERSION`）与 `n_interactions`，随后每个 `Interaction` 写为一个 `interaction_<i>` 子组；读取时以 `n_interactions` 为循环上界逐个读回。0.3.0 还可在顶层写出可选的 `run/` 运行溯源组（旧 h5 没有该组）。
@@ -154,3 +156,141 @@ if record is not None:
 - `run/` 记录的是运行时的绝对路径与 size/mtime 指纹，不保证文件仍存在或未被替换；Web 的自动 3D 载入据此判断，不会静默使用不一致的结构。
 - `path` 参数接受 `str` 或 `pathlib.Path`；空路径抛 `ValueError`，传入 BytesIO/None 等非法类型抛 `TypeError`（避免静默生成垃圾文件）。
 - 字符串读取按编码兜底：h5py 读回的 `bytes` 元素统一 `decode('utf-8')` 为 str，保证跨环境可读。
+
+## 独立格式：water_chain.h5
+
+`dii water-chain` 输出的 `water_chain.h5` 与本文前面的 interaction h5 是**两种不同格式**：顶层属性 `kind="water_chain"`、`format_version="1.0"`，没有 `n_interactions`，也没有 `interaction_<i>` 子组；`load_interactions` 与 `dii export` 不用于读取它，读取入口是 `DuIvyInteractions/io/water_chain.py` 的 `load_water_chain`。它**不写坐标、不写 atom index**，只保存残基编号与逐帧统计。
+
+### water_chain.h5 顶层结构
+
+```
+<water_chain.h5>/
+├── attrs
+│   ├── kind = "water_chain"        # 格式标识（读取时校验）
+│   ├── format_version = "1.0"      # 独立格式版本（读取时校验）
+│   └── created_at, dii_version
+├── run/                            # 可选：溯源组（布局同 interaction h5 的 run/）
+│   ├── attrs topology, trajectory, output, ff="", strategy="water_chain",
+│   │        pairing="any", mark_redundant=false, created_at, dii_version, cwd
+│   ├── interactions/               # 空数组
+│   ├── select/                     # [--from 选择串, --to 选择串]
+│   ├── argv/
+│   └── inputs/
+├── query/
+│   ├── attrs
+│   │   ├── from_selection, to_selection     # 端点选择串
+│   │   ├── endpoint_mode                    # "contact" / "hbond"
+│   │   ├── hbond_distance, hbond_angle      # 端点/水–水判据阈值
+│   │   ├── max_waters, start, stop, stride
+│   │   ├── tie_break = "lexicographic_residue_id"
+│   │   └── algorithm_version = "1.0"
+│   ├── from_residue_ids/           # 端点选择覆盖的残基全局索引（排序去重）
+│   └── to_residue_ids/
+├── frames/
+│   ├── frame/ time/ n_waters/ connected/
+│   ├── n_shortest_paths/ n_shortest_paths_capped/ max_waters_exceeded/
+│   ├── path_offsets/ path_water_residue_ids/
+│   ├── path_union_offsets/ path_union_water_residue_ids/   # 可选
+│   ├── path_min_hbond_distance/ path_mean_hbond_angle/
+├── summary/
+│   ├── attrs n_frames, occupancy, disconnected_fraction,
+│   │        mean_n_waters, any_path_count_capped,
+│   │        truncated_fraction, n_truncated
+│   └── n_waters_histogram/
+└── participation/
+    ├── residue_id/ frames/ fraction/ max_run/
+```
+
+### query/
+
+| 位置 | 字段 | 含义 |
+|:-----|:-----|:-----|
+| `query/attrs` | `from_selection` / `to_selection` | 起点/终点 MDAnalysis 选择串 |
+| `query/attrs` | `endpoint_mode` | `contact` 或 `hbond` |
+| `query/attrs` | `hbond_distance` / `hbond_angle` | H···O/A 距离上限（Å）与 D–H···A 角度下限（度）；两种端点模式下的水–水边都用它，`hbond` 端点判据也用它 |
+| `query/attrs` | `max_waters` / `start` / `stop` / `stride` | 路径水数上限（0–1000）、起始帧、请求的结束帧（开区间）、帧步长 |
+| `query/attrs` | `tie_break` / `algorithm_version` | 等长路径的 canonical 规则（当前 `lexicographic_residue_id`）与算法版本（`1.0`） |
+| `query/from_residue_ids` | int32 数组 | `--from` 选择覆盖的残基全局索引（排序去重；Web 用它渲染端点） |
+| `query/to_residue_ids` | int32 数组 | `--to` 选择覆盖的残基全局索引 |
+
+`start` 是首个采样帧的绝对帧号，`stop` 记录请求的结束帧（CLI 未给 `--stop` 时为轨迹总帧数），`stride` 为步长。帧号均为轨迹的 0-based 绝对帧号，不随 `start`/`stride` 重编号。
+
+### frames/
+
+路径采用**偏移量 + 平铺数组**编码（与 interaction h5 的 groups 平铺思路一致），避免变长路径写入对象数组：
+
+- 第 i 帧的 canonical path = `path_water_residue_ids[path_offsets[i] : path_offsets[i+1]]`，元素为全局水残基索引，按 `W1 → … → Wn` 顺序排列；
+- `path_offsets` 长度为 `n_frames + 1`；`path_water_residue_ids` 是全部帧路径拼接后的 1D int32 数组。
+
+| 数据集 | dtype | 含义 |
+|:-----|:-----|:-----|
+| `frame` | int32 | 每帧的绝对轨迹帧号 |
+| `time` | float64 | 每帧时间（ps，来自 `trajectory.time`） |
+| `n_waters` | int32 | canonical path 的水数：`0` = 端点直接接触/直接氢键；`≥1` = 路径水数；`-1` = 未找到 |
+| `connected` | bool | `n_waters >= 0`（`0` 也算连通） |
+| `n_shortest_paths` | int32 | 等长最短路径条数；直接相互作用帧为 1；上限 1,000,000 |
+| `n_shortest_paths_capped` | bool | 路径计数是否超过上限（Python/Web 逻辑字段名为 `path_count_capped`） |
+| `max_waters_exceeded` | bool | 水图在无深度限制下连通、但最短路径超过 `max_waters`（截断，不是真断开） |
+| `path_offsets` | int64 | canonical path 的偏移量，长度 `n_frames + 1` |
+| `path_water_residue_ids` | int32 | 所有帧 canonical path 的水残基索引拼接 |
+| `path_union_offsets` | int64 | **可选**；所有等长最短路径水节点并集的偏移量，长度 `n_frames + 1` |
+| `path_union_water_residue_ids` | int32 | **可选**；并集水残基索引（去重、升序；并集不定义顺序） |
+| `path_min_hbond_distance` | float32 | 路径内部相邻水–水边的最小 H···O 距离（Å）；水数 < 2 时为 NaN |
+| `path_mean_hbond_angle` | float32 | 路径内部相邻水–水边的平均 D–H···O 角度（度）；水数 < 2 时为 NaN |
+
+> `path_min_hbond_distance` / `path_mean_hbond_angle` **只统计路径内部的水–水边**，不包含端点–W1 / Wn–端点那两段；后两者的判据由 `query/endpoint_mode` 与阈值决定。
+
+### summary/
+
+| 位置 | 字段 | 含义 |
+|:-----|:-----|:-----|
+| `summary/attrs` | `n_frames` | 采样帧数 |
+| `summary/attrs` | `occupancy` | `connected=true` 的帧占比（包含 `n_waters=0`） |
+| `summary/attrs` | `disconnected_fraction` | 未连通且未被上限截断的帧占比 |
+| `summary/attrs` | `mean_n_waters` | 仅对 `connected=true` 帧求 `n_waters` 均值（包含 0） |
+| `summary/attrs` | `any_path_count_capped` | 是否有任一帧的路径计数超过上限 |
+| `summary/attrs` | `truncated_fraction` | `max_waters_exceeded=true` 的帧占比 |
+| `summary/attrs` | `n_truncated` | `max_waters_exceeded=true` 的帧数 |
+| `summary/n_waters_histogram` | int64 数组 | 长度 `max_waters + 1`；下标 k 为 `n_waters=k` 的连通帧数（k 取 0..max_waters） |
+
+三者满足 `occupancy + disconnected_fraction + truncated_fraction = 1`（按定义，截断帧不计入断开帧）。
+
+### participation/
+
+canonical path 上的水残基参与统计（等长多路径中的其他水不计入）：
+
+| 数据集 | dtype | 含义 |
+|:-----|:-----|:-----|
+| `residue_id` | int32 | 水的全局残基索引 |
+| `frames` | int32 | 该水出现在 canonical path 上的采样帧数（每帧去重） |
+| `fraction` | float64 | `frames / n_frames` |
+| `max_run` | int32 | 在结果序列中最长连续出现的采样帧数（`stride>1` 时按采样序列计，不按原始帧号间隔断开） |
+
+行按 `(-frames, residue_id)` 排序；Web 的 conserved waters 在此基础上按 `fraction`、`frames` 降序取前 20。
+
+### run/
+
+`run/` 为可选溯源组，布局与 interaction h5 的 `run/` 完全相同（见上文），但字段取值不同：
+
+- `strategy` 固定为 `"water_chain"`，`ff` 为空字符串，`pairing` 为 `"any"`，`mark_redundant` 为 `false`；
+- `interactions` 为空数组；`select` 记录 `[--from 选择串, --to 选择串]`；`argv` 记录等价命令；
+- `topology` / `trajectory` / `output` / `inputs` 指纹用于 Web `load water_chain.h5` 恢复 3D 输入。
+
+没有 `run/` 组的水链 h5 仍可被 `load_water_chain` 读取并查看帧统计，但 Web 的 `load water_chain.h5` 无法恢复 topology/trajectory，会拒绝载入。
+
+### 与 interaction h5 的区别
+
+| 项 | interaction h5 | water_chain.h5 |
+|:-----|:-----|:-----|
+| 顶层标识 | `format_version="1.0"` + `n_interactions` | `kind="water_chain"` + `format_version="1.0"` |
+| 结果子组 | `interaction_<i>/`（矩阵式） | `query/`、`frames/`、`summary/`、`participation/` |
+| 坐标/原子索引 | `groups/atoms` 含 `atom_global_idx` 等 | **没有**；只有残基索引 |
+| 读取/导出 | `load_interactions`、`dii export` | `load_water_chain`、Web `/water-chain` |
+| `run/` 策略 | 实际 `--ff` / 策略 | `strategy="water_chain"`、`ff=""` |
+
+### 旧 h5 回退
+
+- 读取时校验顶层 `kind` 与 `format_version`；任一不匹配抛 `ValueError`。
+- 旧的水链 h5 缺少 `participation/` 时，`load_water_chain` 从 `frames/` 的 canonical path 重建（`participation_from_frames`）；缺少 `path_union_*` 时，`path_union` 回退为 canonical path 本身。
+- 水链 h5 无坐标/原子索引，单独文件不能重建结构；3D 需要生成它的 topology 与 trajectory。
+- `path_count_capped` 是 Python dataclass / Web payload 的逻辑字段名，h5 中对应 `frames/n_shortest_paths_capped`。
