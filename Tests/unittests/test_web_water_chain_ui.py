@@ -86,17 +86,38 @@ class TestSidebarNav:
         css = APP_CSS.read_text(encoding="utf-8")
         start = css.index(".side-action {")
         base = css[start:css.index("}", start)]
+        assert "display: flex;" in base
+        assert "align-items: center;" in base
+        assert "gap: 9px;" in base
         assert "font-size: 13px;" in base
         assert "font-weight: 600;" in base
         assert "padding: 8px 10px;" in base
-        for selector, colors in (
-                (".side-action-load", ("#eef2ff", "#c7d2fe", "#3730a3")),
-                (".side-action-run", ("#f0fdfa", "#99f6e4", "#0f766e")),
-                (".side-action-chain", ("#fff7ed", "#fed7aa", "#9a3412"))):
+        assert "border: 1px solid var(--border);" in base
+        assert "background: var(--surface);" in base
+        assert "text-align: left;" in base
+        dot = css[css.index(".side-action::before {"):]
+        dot = dot[:dot.index("}")]
+        assert "width: 7px;" in dot
+        assert "height: 7px;" in dot
+        assert "border-radius: 50%;" in dot
+        for selector, color in (
+                (".side-action-load::before", "#6366f1"),
+                (".side-action-run::before", "#14b8a6"),
+                (".side-action-chain::before", "#d97706")):
             rule = css[css.index(selector + " {"):]
             rule = rule[:rule.index("}")]
-            for color in colors:
-                assert color in rule, (selector, color)
+            assert color in rule, selector
+        section = css[start:css.index(".side-batch {", start)]
+        for old_color in ("#eef2ff", "#c7d2fe", "#3730a3", "#f0fdfa",
+                          "#99f6e4", "#0f766e", "#fff7ed", "#fed7aa",
+                          "#9a3412"):
+            assert old_color not in section, old_color
+        assert "dashed" not in section
+        hover = css[css.index(".side-action:hover {"):]
+        hover = hover[:hover.index("}")]
+        assert "background: var(--surface-2);" in hover
+        assert "border-color: var(--border-strong);" in hover
+        assert "color: var(--text);" in hover
 
     def test_run_status_margin_is_scoped(self):
         css = APP_CSS.read_text(encoding="utf-8")
@@ -134,7 +155,6 @@ class TestWaterChainTemplate:
                                 ("wcStatus", "span"),
                                 ("wcWaterStats", "div"),
                                 ("wcSummary", "div"), ("wcTable", "div"),
-                                ("wcHistogram", "div"),
                                 ("wcPathCanonical", "button"),
                                 ("wcPathUnion", "button"),
                                 ("wcChart", "div"), ("wcDownload", "a"),
@@ -565,11 +585,12 @@ class TestWaterChainPicker:
         # 结构文件模式保持原逻辑
         assert "isStructureFile(file.name)" in text
 
-    def test_histogram_panel_and_path_mode_markup(self, env):
+    def test_summary_histogram_removed_and_path_mode_markup(self, env):
         html = _render(env)
-        histogram = _element(html, "div", "wcHistogram")
-        assert "wc-histogram" in histogram
-        assert "chain length distribution" in html
+        # 不再有独立的大直方图 panel
+        assert "chain length distribution" not in html
+        assert "wc-histogram" not in html
+        assert 'id="wcHistogram"' not in html
         canonical = _element(html, "button", "wcPathCanonical")
         union = _element(html, "button", "wcPathUnion")
         assert "active" in canonical
@@ -577,23 +598,37 @@ class TestWaterChainPicker:
         assert "canonical path" in html
         assert "all shortest" in html
         css = APP_CSS.read_text(encoding="utf-8")
-        assert ".wc-histogram { min-height: 220px; }" in css
         assert ".wc-path-mode .btn.active" in css
 
-    def test_histogram_plotly_bar_and_fallback(self):
+    def test_summary_mini_histogram(self):
         text = WC_JS.read_text(encoding="utf-8")
-        for token in ("HISTOGRAM_HEIGHT = 220", "function histogramCounts",
-                      "function renderHistogram", 'type: "bar"',
-                      'xaxis: { title: "n_waters" }',
-                      'yaxis: { title: "frames" }',
-                      "height: HISTOGRAM_HEIGHT",
-                      '"no chain length data"',
-                      'join(", ")'):
+        for token in ("MINI_BAR_MAX = 22", "function histogramCounts",
+                      "function miniHistogram", "function appendSummaryHistogram",
+                      'hist.className = "wc-mini-hist"',
+                      'bar.className = "wc-mini-bar"',
+                      'hist.id = "wcHistogram"',
+                      'bar.title = index + ": " + count',
+                      "Math.max(1,", "count / (max || 1) * MINI_BAR_MAX",
+                      '"no data"', "appendSummaryHistogram(summary);"):
             assert token in text, token
-        assert "renderHistogram(result.summary || {})" in text
+        # 不再使用 Plotly 大图
+        assert "HISTOGRAM_HEIGHT" not in text
+        assert "renderHistogram" not in text
+        assert "Plotly.newPlot(histogramEl" not in text
         summary = text[text.index("var SUMMARY_FIELDS"):]
         summary = summary[:summary.index("];")]
         assert "n_waters_histogram" not in summary
+        css = APP_CSS.read_text(encoding="utf-8")
+        hist = css[css.index(".wc-mini-hist {"):]
+        hist = hist[:hist.index("}")]
+        assert "width: 120px;" in hist
+        assert "height: 26px;" in hist
+        assert "align-items: flex-end;" in hist
+        bar = css[css.index(".wc-mini-bar {"):]
+        bar = bar[:bar.index("}")]
+        assert "flex: 1 1 0;" in bar
+        assert "min-width: 2px;" in bar
+        assert "background: var(--chart-primary);" in bar
 
     def test_path_mode_switch_uses_union_selectors(self):
         text = WC_VIEW_JS.read_text(encoding="utf-8")

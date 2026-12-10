@@ -1349,7 +1349,26 @@ tr.clickable { cursor: pointer; }
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.wc-histogram { min-height: 220px; }
+/* summary 里的 inline 迷你直方图：无坐标轴，仅示意分布 */
+.wc-summary-hist { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.wc-mini-hist {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 120px;
+  height: 26px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+}
+.wc-mini-bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  border-radius: 1px 1px 0 0;
+  background: var(--chart-primary);
+  opacity: .8;
+}
+.wc-mini-bar:hover { opacity: 1; }
+.wc-mini-empty { font-size: 11.5px; color: var(--muted); }
 
 /* 3D path 模式切换：canonical（顺序连线） / union（全部最短路径水节点） */
 .wc-path-mode { margin: 8px 0 4px; }
@@ -1620,49 +1639,35 @@ tr.clickable { cursor: pointer; }
   margin: 0 4px 14px;
 }
 .side-action {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   padding: 8px 10px;
-  border: 1px dashed var(--border-strong);
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
   color: var(--text-2);
   font-size: 13px;
   font-weight: 600;
-  text-align: center;
+  text-align: left;
+  transition: background .12s ease, border-color .12s ease, color .12s ease;
 }
+.side-action::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.side-action-load::before { background: #6366f1; }   /* muted indigo */
+.side-action-run::before { background: #14b8a6; }    /* muted teal */
+.side-action-chain::before { background: #d97706; }  /* muted amber */
 .side-action:hover {
   text-decoration: none;
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.side-action-load {
-  background: #eef2ff;
-  border-color: #c7d2fe;
-  color: #3730a3;
-}
-.side-action-load:hover {
-  background: #e0e7ff;
-  border-color: #3730a3;
-  color: #312e81;
-}
-.side-action-run {
-  background: #f0fdfa;
-  border-color: #99f6e4;
-  color: #0f766e;
-}
-.side-action-run:hover {
-  background: #ccfbf1;
-  border-color: #0f766e;
-  color: #115e59;
-}
-.side-action-chain {
-  background: #fff7ed;
-  border-color: #fed7aa;
-  color: #9a3412;
-}
-.side-action-chain:hover {
-  background: #ffedd5;
-  border-color: #9a3412;
-  color: #7c2d12;
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 .side-batch { margin-bottom: 10px; }
 .side-batch-head {

@@ -17,7 +17,7 @@
   var STRIDE_DEFAULT = 1;
   var VALUE_DIGITS = 3;
   var TIME_DIGITS = 2;
-  var HISTOGRAM_HEIGHT = 220;
+  var MINI_BAR_MAX = 22;
   var TASK_PARAM = "task";
   var CANCEL_URL = "/api/water-chain/cancel/";
   var STATS_LIMIT = 20;
@@ -29,7 +29,6 @@
   var summaryEl = document.getElementById("wcSummary");
   var tableEl = document.getElementById("wcTable");
   var chartEl = document.getElementById("wcChart");
-  var histogramEl = document.getElementById("wcHistogram");
   var downloadEl = document.getElementById("wcDownload");
   var progressEl = document.getElementById("wcProgress");
   var progressText = document.getElementById("wcProgressText");
@@ -451,7 +450,6 @@
   function render(result) {
     resultEl.classList.remove("hidden");
     renderSummary(result.summary || {});
-    renderHistogram(result.summary || {});
     var frames = result.frames || [];
     renderTable(frames);
     renderChart(frames);
@@ -480,36 +478,46 @@
     return filled;
   }
 
-  /* chain length distribution：n_waters → frames 的柱状图 */
-  function renderHistogram(summary) {
-    if (!histogramEl) return;
-    clear(histogramEl);
+  /* summary 里的 inline 迷你直方图：无坐标轴/标题，高度按 max count 归一化 */
+  function miniHistogram(summary) {
     var counts = histogramCounts(summary);
     if (!counts.length) {
-      histogramEl.textContent = "no chain length data";
-      return;
+      var empty = document.createElement("span");
+      empty.className = "wc-mini-empty";
+      empty.textContent = "no data";
+      return empty;
     }
-    var xs = [], ys = [];
-    counts.forEach(function (count, index) {
-      xs.push(index);
-      ys.push(count);
+    var max = 0;
+    counts.forEach(function (count) {
+      if (count > max) max = count;
     });
-    if (typeof Plotly === "undefined" ||
-        typeof Plotly.newPlot !== "function") {
-      histogramEl.textContent = counts.map(function (count, index) {
-        return index + ": " + count;
-      }).join(", ");
-      return;
-    }
-    Plotly.newPlot(histogramEl, [{
-      x: xs, y: ys, type: "bar", name: "frames",
-      marker: { color: "#3c5488" }
-    }], {
-      margin: { t: 20, r: 12, b: 42, l: 46 },
-      height: HISTOGRAM_HEIGHT,
-      xaxis: { title: "n_waters" },
-      yaxis: { title: "frames" }
-    }, { responsive: true, displaylogo: false });
+    var hist = document.createElement("div");
+    hist.className = "wc-mini-hist";
+    hist.id = "wcHistogram";
+    counts.forEach(function (count, index) {
+      var bar = document.createElement("span");
+      bar.className = "wc-mini-bar";
+      bar.style.height = Math.max(1,
+        Math.round(count / (max || 1) * MINI_BAR_MAX)) + "px";
+      bar.title = index + ": " + count;
+      hist.appendChild(bar);
+    });
+    return hist;
+  }
+
+  function appendSummaryHistogram(summary) {
+    if (!summaryEl) return;
+    var row = document.createElement("div");
+    row.className = "wc-summary-hist";
+    var label = document.createElement("span");
+    label.className = "k";
+    label.textContent = "waters histogram";
+    var value = document.createElement("span");
+    value.className = "v";
+    value.appendChild(miniHistogram(summary));
+    row.appendChild(label);
+    row.appendChild(value);
+    summaryEl.appendChild(row);
   }
 
   /* 保守水表：fraction/frames 降序取前 20 */
@@ -566,6 +574,7 @@
       row.appendChild(shown);
       summaryEl.appendChild(row);
     });
+    appendSummaryHistogram(summary);
   }
 
   function renderTable(frames) {
